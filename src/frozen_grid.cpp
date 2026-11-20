@@ -44,6 +44,14 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include "race_intro_skip.h"
+
+void CobaltApplyCarDetail(uint8_t* base);  // render_rates.cpp
+namespace cobalt::transitions {
+void BeforeRaceStart(uint8_t* base);
+void Tick();
+}  // fast_transitions.cpp
+
 REXCVAR_DEFINE_DOUBLE(cobalt_freeze_grid_at, 0.0, "Cobalt",
                       "Stop the world on the start grid at this many seconds of the race "
                       "start clock (9.0: the countdown's \"1\"); 0 off")
@@ -109,6 +117,8 @@ extern "C" REX_FUNC(sub_821F6AF8) {
   if (!main_loop) return;
   ++g_main_frames;
   PollLiveFile();
+  CobaltApplyCarDetail(base);
+  cobalt::transitions::Tick();
   // Releasing the switch releases the grid's freeze too.
   static bool switch_was_on = false;
   const bool switch_on = REXCVAR_GET(cobalt_freeze_time);
@@ -124,6 +134,12 @@ extern "C" REX_FUNC(sub_821F6AF8) {
   if (frozen) {
     ctx.f31.f64 = 0.0;
     ctx.r3.u64 = 1;
+    return;
+  }
+  double dt;
+  if (cobalt::race_intro::FastForward(dt)) {
+    ctx.f31.f64 = dt;
+    ctx.r3.u64 = 1;
   }
 }
 
@@ -131,6 +147,7 @@ extern "C" REX_FUNC(__imp__sub_822E6AD0);
 extern "C" REX_FUNC(sub_822E6AD0) {
   // The sequence object is a heap object: no physical-range offset.
   const uint32_t self = ctx.r3.u32;
+  cobalt::transitions::BeforeRaceStart(base);
   __imp__sub_822E6AD0(ctx, base);
   const uint8_t* p = base + self;
   const uint8_t f24 = p[24], f25 = p[25], f26 = p[26];
@@ -142,6 +159,7 @@ extern "C" REX_FUNC(sub_822E6AD0) {
     REXLOG_INFO("[freeze] race start {:08X} phase {} flags {} {} {}, clock {:.3f} s", self,
                 key >> 24, f24, f25, f26, clock);
   }
+  cobalt::race_intro::OnSequence(!f24 && f25 && !f26, clock);
   static bool done = false;
   const double at = REXCVAR_GET(cobalt_freeze_grid_at);
   if (at <= 0.0) return;

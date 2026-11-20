@@ -50,6 +50,8 @@ set(COBALT_SHIFT_SOURCES
     src/scene_size.cpp
     src/intro_skip.cpp
     src/race_intro_rate.cpp
+    src/race_intro_skip.cpp
+    src/fast_transitions.cpp
     src/frame_count.cpp
     src/menu_hooks.cpp
     src/config/host_config.cpp

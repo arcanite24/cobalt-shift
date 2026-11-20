@@ -160,3 +160,20 @@ registers = ["r31", "r4"]
 address = 0x821F5784
 name = "CobaltRaceIntroRateB"
 registers = ["r19", "r4"]
+
+# Faster transitions into a race (src/fast_transitions.cpp): the CLoading
+# screen's entry, its UI event handler and its loading sequence builder.
+[[midasm_hook]]
+address = 0x82380598
+name = "CobaltLoadingEnter"
+registers = ["r3"]
+
+[[midasm_hook]]
+address = 0x8237F960
+name = "CobaltLoadingEvent"
+registers = ["r4"]
+
+[[midasm_hook]]
+address = 0x823800F0
+name = "CobaltLoadingSequence"
+registers = ["r3"]

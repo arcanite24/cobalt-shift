@@ -109,9 +109,32 @@ extern "C" REX_FUNC(sub_827FDB88) {
   __imp__sub_827FDB88(ctx, base);
 }
 
+// Maximum car detail: every car at the top detail level. Turn 10's developer
+// option keepLOD0Car (a byte at +1146 of the options object 0x82C21C60, read
+// through the getter sub_82210D10 by sub_8223BEA8 when a car loads; FM3-ReGPU
+// session 19 saw it still work in retail) keeps each car's full LOD0 model
+// loaded, and the draw hook below sets each car's detail level (+596) to 0,
+// so AI cars beyond the nearest two keep the full model at any distance.
+// FM3-ReGPU measured +0.6 % draws, -1.3 % fps for keepLOD0Car on a grid.
+REXCVAR_DEFINE_BOOL(cobalt_max_car_detail, true, "Cobalt",
+                    "Draw every car at its highest detail level (full model) at any "
+                    "distance; overrides cobalt_far_car_lod")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+namespace {
+constexpr uint32_t kKeepLod0Car = 0x82C21C60 + 1146;
+}  // namespace
+
+// Once a main-loop frame (frozen_grid.cpp): the options object is set up
+// lazily by its getter, so the flag is written every frame rather than once.
+void CobaltApplyCarDetail(uint8_t* base) {
+  base[kKeepLod0Car] = REXCVAR_GET(cobalt_max_car_detail) ? 1 : 0;
+}
+
 extern "C" REX_FUNC(sub_828329C8) {
-  const uint32_t far_lod = uint32_t(REXCVAR_GET(cobalt_far_car_lod));
-  if (far_lod && uint32_t(ctx.lr) == 0x82837F0C) {
+  const bool max_detail = REXCVAR_GET(cobalt_max_car_detail);
+  const uint32_t far_lod = max_detail ? 0 : uint32_t(REXCVAR_GET(cobalt_far_car_lod));
+  if ((max_detail || far_lod) && uint32_t(ctx.lr) == 0x82837F0C) {
     // A heap object: no physical-range offset.
     auto* field = reinterpret_cast<uint32_t*>(base + ctx.r10.u32 + 596);
     const uint32_t old = rex::byte_swap(*field);

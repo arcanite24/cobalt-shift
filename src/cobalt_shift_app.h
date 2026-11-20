@@ -46,6 +46,7 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
 #include "menu_hooks.h"
+#include "race_intro_skip.h"
 
 class CobaltShiftApp : public rex::ReXApp {
  public:
@@ -210,7 +211,13 @@ class CobaltShiftApp : public rex::ReXApp {
                                                 "2048x2048,1024x1024"},
                                       std::pair{"swap_post_effect_scene_only", "false"},
                                       std::pair{"pinyon_shift_fh1_source_presentation", "true"},
-                                      std::pair{"host_present_fps_limit", "0"}}) {
+                                      std::pair{"host_present_fps_limit", "0"},
+                                      // FM3 sizes the sun glare from the occlusion query's
+                                      // sample count. Its queries take the SDK's fallback
+                                      // answer (host queries drop out), and the default
+                                      // 1000 drew the glare over half the screen; 300 is a
+                                      // moderate glare (picked by eye on a paused sun view).
+                                      std::pair{"query_occlusion_fake_sample_count", "300"}}) {
       if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
         rex::cvar::SetFlagByName(name, value);
       }
@@ -239,6 +246,7 @@ class CobaltShiftApp : public rex::ReXApp {
             std::pair{"cobalt_reflect_rate", "2"},
             std::pair{"cobalt_mirror_rate", "2"},
             std::pair{"cobalt_far_car_lod", "3"},
+            std::pair{"cobalt_max_car_detail", "false"},
             std::pair{"cobalt_scene_size", "800x450"}}) {
         if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
           rex::cvar::SetFlagByName(name, value);
@@ -278,6 +286,8 @@ class CobaltShiftApp : public rex::ReXApp {
     cobalt::MountUtilityDrive(runtime(), user_data_root());
     cobalt::InstallDisc2Content(runtime(), game_data_root());
     cobalt::InstallPadScript(
+        static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    cobalt::race_intro::SetInput(
         static_cast<rex::input::InputSystem*>(runtime()->input_system()));
   }
 

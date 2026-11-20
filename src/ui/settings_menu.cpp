@@ -371,9 +371,11 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                                              {"QUARTER RATE", {{"cobalt_reflect_rate", "4"}}}}));
   rows.push_back(Setting("MIRROR", {{"EVERY FRAME", {{"cobalt_mirror_rate", "1"}}},
                                     {"HALF RATE", {{"cobalt_mirror_rate", "2"}}}}));
-  rows.push_back(Setting("DISTANT CAR DETAIL", {{"GAME", {{"cobalt_far_car_lod", "0"}}},
-                                                {"LOW", {{"cobalt_far_car_lod", "3"}}},
-                                                {"LOWEST", {{"cobalt_far_car_lod", "4"}}}}));
+  rows.push_back(Setting("CAR DETAIL",
+                         {{"MAXIMUM", {{"cobalt_max_car_detail", "true"}, {"cobalt_far_car_lod", "0"}}},
+                          {"GAME", {{"cobalt_max_car_detail", "false"}, {"cobalt_far_car_lod", "0"}}},
+                          {"LOW", {{"cobalt_max_car_detail", "false"}, {"cobalt_far_car_lod", "3"}}},
+                          {"LOWEST", {{"cobalt_max_car_detail", "false"}, {"cobalt_far_car_lod", "4"}}}}));
   // The image's tiling records are edited once, as it loads (src/scene_size.cpp).
   rows.push_back(Setting("RACE SCENE SIZE", {{"720P", {{"cobalt_scene_size", "\"\""}}},
                                              {"960X540", {{"cobalt_scene_size", "\"960x540\""}}},
