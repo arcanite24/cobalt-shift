@@ -48,6 +48,20 @@ set(COBALT_SHIFT_SOURCES
     src/frozen_grid.cpp
     src/crash_dump.cpp
     src/scene_size.cpp
+    src/intro_skip.cpp
+    src/race_intro_rate.cpp
+    src/frame_count.cpp
+    src/menu_hooks.cpp
+    src/config/host_config.cpp
+    src/ui/settings_menu.cpp
+    src/ui/hostui/bitmap_font.cpp
+    src/ui/hostui/fh1_archive.cpp
+    src/ui/hostui/glyph_atlas.cpp
+    src/ui/hostui/host_ui.cpp
+    src/ui/hostui/menu.cpp
+    src/ui/hostui/pad_glyphs.cpp
+    src/ui/hostui/vector_font.cpp
+    src/ui/hostui/xds_texture.cpp
 )
 
 if(WIN32)

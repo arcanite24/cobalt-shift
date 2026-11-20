@@ -1,0 +1,438 @@
+// Cobalt Shift - Forza Motorsport 3 on ShiftGlue
+//
+// The in-game settings menu (F6), after Lavender Shift's (src/ui/settings_menu.cpp
+// there): the same rows and rules where FM3 has the setting, over the same host
+// UI. Only the spatial output scalers are offered: the temporal ones (FSR 2/3,
+// DLSS) need the depth and motion that ShiftGlue builds for FH1 and FH2 only.
+
+#include "ui/settings_menu.h"
+
+#include <algorithm>
+#include <iterator>
+#include <cctype>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/logging.h>
+
+#include "diagnostics.h"
+#include "frontend_rate.h"
+
+namespace cobalt::ui {
+namespace {
+
+using hostui::MenuRow;
+using hostui::MenuScreen;
+
+// One choice of a setting: the label shown and the TOML literal each
+// setting takes (several for choices such as the resolution scale, which
+// sets both axes).
+struct Choice {
+  std::string label;
+  std::vector<std::pair<std::string, std::string>> values;
+};
+
+std::string Unquote(std::string_view literal) {
+  if (literal.size() >= 2 && literal.front() == '"' && literal.back() == '"') {
+    literal = literal.substr(1, literal.size() - 2);
+  }
+  return std::string(literal);
+}
+
+// Whole-string number, so "-0.5" and "-0.500000" compare equal.
+std::optional<double> Number(std::string_view text) {
+  const std::string copy(text);
+  char* end = nullptr;
+  const double value = std::strtod(copy.c_str(), &end);
+  if (copy.empty() || end != copy.c_str() + copy.size()) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+bool SameValue(std::string_view a, std::string_view b) {
+  const auto number_a = Number(a);
+  const auto number_b = Number(b);
+  if (number_a && number_b) {
+    return *number_a == *number_b;
+  }
+  return a.size() == b.size() &&
+         std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+           return std::tolower(static_cast<unsigned char>(x)) ==
+                  std::tolower(static_cast<unsigned char>(y));
+         });
+}
+
+std::string Live(const std::string& name) { return rex::cvar::GetFlagByName(name); }
+
+// The values the restart rows started this session with, read when the menu
+// first opens (before any of its changes), for their RESTART badge.
+std::map<std::string, std::string>& StartValues() {
+  static std::map<std::string, std::string> values;
+  return values;
+}
+
+// Screens of one opening of the menu. The root screen's rows own the pages,
+// so each function here may capture `this` through shared_from_this.
+class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
+ public:
+  SettingsPages(hostui::HostUi& host_ui, config::HostConfig& config, SettingsServices services)
+      : host_ui_(host_ui), config_(config), services_(std::move(services)) {}
+
+  std::unique_ptr<MenuScreen> Root();
+
+ private:
+  // The value in the settings file, or the running one.
+  std::string Saved(const std::string& name) const {
+    return config_.Get(name).value_or(Live(name));
+  }
+  int Find(const std::vector<Choice>& choices, bool saved) const {
+    for (size_t i = 0; i < choices.size(); ++i) {
+      bool all = true;
+      for (const auto& [name, literal] : choices[i].values) {
+        all = all && SameValue(saved ? Unquote(Saved(name)) : Live(name), Unquote(literal));
+      }
+      if (all) {
+        return int(i);
+      }
+    }
+    return -1;
+  }
+
+  // restart: the values are only saved, for the next start; the row shows
+  // the saved choice and RESTART while it differs from the running one.
+  MenuRow Setting(std::string label, std::vector<Choice> choices, bool restart = false);
+  MenuRow Toggle(std::string label, std::string name, bool restart = false);
+  MenuRow Page(std::string label, std::unique_ptr<MenuScreen> (SettingsPages::*page)());
+  std::string ResolutionLine() const;
+  void Save();
+
+  std::unique_ptr<MenuScreen> Display();
+  std::unique_ptr<MenuScreen> Graphics();
+  std::unique_ptr<MenuScreen> Audio();
+  std::unique_ptr<MenuScreen> Gameplay();
+
+  hostui::HostUi& host_ui_;
+  config::HostConfig& config_;
+  SettingsServices services_;
+};
+
+// The row shows the choice that matches the running values (CUSTOM when
+// none does) and applies the next one at once: every value is set live and
+// saved. A setting that does not apply live is logged, since a live row must
+// not offer one (it would silently do nothing).
+MenuRow SettingsPages::Setting(std::string label, std::vector<Choice> choices, bool restart) {
+  auto names = std::make_shared<std::vector<std::string>>();
+  for (const auto& choice : choices) {
+    for (const auto& [name, literal] : choice.values) {
+      const auto* flag = rex::cvar::GetFlagInfo(name);
+      if (!flag) {
+        REXLOG_WARN("Settings: {} offers unknown setting {}", label, name);
+      } else if (!restart && flag->lifecycle != rex::cvar::Lifecycle::kHotReload) {
+        REXLOG_WARN("Settings: {} sets {}, which does not apply live", label, name);
+      }
+      if (std::find(names->begin(), names->end(), name) == names->end()) {
+        names->push_back(name);
+      }
+    }
+  }
+  MenuRow row;
+  row.label = std::move(label);
+  if (restart) {
+    for (const auto& name : *names) StartValues().try_emplace(name, Live(name));
+    row.restart_pending = [this, names] {
+      for (const auto& name : *names) {
+        if (!SameValue(Unquote(Saved(name)), StartValues()[name])) return true;
+      }
+      return false;
+    };
+  }
+  auto shared = std::make_shared<std::vector<Choice>>(std::move(choices));
+  row.value = [this, shared, restart] {
+    const int index = Find(*shared, restart);
+    return index >= 0 ? (*shared)[size_t(index)].label : std::string("CUSTOM");
+  };
+  row.adjust = [this, shared, restart, label = row.label](int direction) {
+    const auto& choices = *shared;
+    const int count = int(choices.size());
+    const int current = Find(choices, restart);
+    const int next = current < 0 ? 0 : (current + direction + count) % count;
+    std::string values;
+    for (const auto& [name, literal] : choices[size_t(next)].values) {
+      config_.Set(name, literal);
+      if (!restart) {
+        rex::cvar::SetFlagByName(name, Unquote(literal));
+      }
+      values += (values.empty() ? "" : " ") + name + "=" + Unquote(literal);
+    }
+    diagnostics::RecordEvent("settings.changed", {{"row", label},
+                                                  {"choice", choices[size_t(next)].label},
+                                                  {"values", values}});
+    Save();
+  };
+  return row;
+}
+
+MenuRow SettingsPages::Toggle(std::string label, std::string name, bool restart) {
+  return Setting(std::move(label), {{"OFF", {{name, "false"}}}, {"ON", {{name, "true"}}}},
+                 restart);
+}
+
+MenuRow SettingsPages::Page(std::string label,
+                            std::unique_ptr<MenuScreen> (SettingsPages::*page)()) {
+  MenuRow row;
+  row.label = std::move(label);
+  row.activate = [self = shared_from_this(), page] { self->host_ui_.Push(((*self).*page)()); };
+  return row;
+}
+
+void SettingsPages::Save() {
+  if (!config_.Save()) {
+    REXLOG_ERROR("Settings: could not write {}", rex::path_to_utf8(config_.path()));
+  }
+}
+
+// FM3 renders its 1280x720 output times the resolution scale.
+std::string SettingsPages::ResolutionLine() const {
+  uint32_t scale = services_.draw_resolution_scale ? services_.draw_resolution_scale() : 0;
+  if (!scale) {
+    const auto value = Number(Live("draw_resolution_scale_x"));
+    scale = value && *value >= 1 ? uint32_t(*value) : 1;
+  }
+  const uint32_t render_width = 1280 * scale, render_height = 720 * scale;
+  const auto size = [](uint32_t width, uint32_t height) {
+    return std::to_string(width) + "X" + std::to_string(height);
+  };
+  std::string line = "RENDERS " + size(render_width, render_height);
+  const auto output = services_.output_size ? services_.output_size() : std::nullopt;
+  if (!output || !output->first || !output->second) {
+    return line;
+  }
+  const auto [output_width, output_height] = *output;
+  if (output_width == render_width && output_height == render_height) {
+    return line + ", SHOWN AT THAT SIZE";
+  }
+  if (output_width * output_height < render_width * render_height) {
+    return line + ", DOWNSCALED TO " + size(output_width, output_height);
+  }
+  const std::string effect = Unquote(Live("present_effect"));
+  return line + (SameValue(effect, "fsr") ? ", FSR 1 UPSCALES TO " : ", STRETCHED TO ") +
+         size(output_width, output_height);
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Display() {
+  std::vector<MenuRow> rows;
+  rows.push_back(Toggle("FULLSCREEN", "fullscreen"));
+  // Both apply live (the SDK's ApplyConfiguredSizeAndMonitor).
+  rows.push_back(Setting("MONITOR",
+                         {{"DEFAULT", {{"monitor", "0"}}},
+                          {"1", {{"monitor", "1"}}},
+                          {"2", {{"monitor", "2"}}},
+                          {"3", {{"monitor", "3"}}}}));
+  {
+    std::vector<Choice> sizes = {{"DEFAULT", {{"window_width", "0"}, {"window_height", "0"}}}};
+    for (const auto& [width, height] : {std::pair{1280, 720}, std::pair{1600, 900},
+                                        std::pair{1920, 1080}, std::pair{2560, 1440},
+                                        std::pair{3840, 2160}}) {
+      sizes.push_back({std::to_string(width) + "X" + std::to_string(height),
+                       {{"window_width", std::to_string(width)},
+                        {"window_height", std::to_string(height)}}});
+    }
+    rows.push_back(Setting("WINDOW SIZE", std::move(sizes)));
+  }
+  rows.push_back(Setting("ASPECT RATIO",
+                         {{"LETTERBOX", {{"present_letterbox", "true"},
+                                         {"present_allow_overscan_cutoff", "false"}}},
+                          {"CROP", {{"present_letterbox", "true"},
+                                    {"present_allow_overscan_cutoff", "true"}}},
+                          {"STRETCH", {{"present_letterbox", "false"},
+                                       {"present_allow_overscan_cutoff", "false"}}}}));
+  rows.push_back(Toggle("VSYNC", "vsync"));
+  // FM3 runs its main loop once per guest vblank, and the SDK fires those at
+  // twice the render limit (FH1 waits for two), so the limit is half the
+  // frame rate: Cobalt's default of 30 is 60 fps (src/cobalt_shift_app.h).
+  // The running limit is the front end's own while in the menus (at most
+  // 120 fps, src/frontend_rate.cpp), so the row shows and sets the player's.
+  {
+    static constexpr std::pair<const char*, int> kRates[] = {
+        {"30", 15}, {"60", 30}, {"120", 60}, {"144", 72}, {"UNLOCKED", 1000}};
+    MenuRow rate;
+    rate.label = "FRAME RATE";
+    const auto current = [] {
+      const int limit = frontend_rate::PlayerLimit();
+      for (size_t i = 0; i < std::size(kRates); ++i) {
+        if (kRates[i].second == limit) return int(i);
+      }
+      return -1;
+    };
+    rate.value = [current] {
+      const int index = current();
+      return index >= 0 ? std::string(kRates[index].first) : std::string("CUSTOM");
+    };
+    rate.adjust = [this, current](int direction) {
+      const int count = int(std::size(kRates));
+      const int index = current();
+      const int next = index < 0 ? 1 : (index + direction + count) % count;
+      const std::string limit = std::to_string(kRates[next].second);
+      config_.Set("pinyon_shift_fh1_render_fps_limit", limit);
+      frontend_rate::SetPlayerLimit(kRates[next].second);
+      diagnostics::RecordEvent("settings.changed", {{"row", "FRAME RATE"},
+                                                    {"choice", kRates[next].first},
+                                                    {"values", "limit=" + limit}});
+      Save();
+    };
+    rows.push_back(std::move(rate));
+  }
+  rows.push_back(Setting("OUTPUT SCALING", {{"BILINEAR", {{"present_effect", "\"bilinear\""}}},
+                                            {"CAS", {{"present_effect", "\"cas\""}}},
+                                            {"FSR 1", {{"present_effect", "\"fsr\""}}}}));
+  // RCAS's sharpness under FSR 1, or CAS's own under CAS: each effect keeps
+  // its level. CAS always sharpens: 0, its default, is its usual amount.
+  {
+    MenuRow rcas = Setting("SHARPENING", {{"OFF", {{"present_fsr_sharpness_reduction", "2.0"}}},
+                                          {"LOW", {{"present_fsr_sharpness_reduction", "1.0"}}},
+                                          {"MEDIUM", {{"present_fsr_sharpness_reduction", "0.5"}}},
+                                          {"HIGH", {{"present_fsr_sharpness_reduction", "0.2"}}},
+                                          {"MAX", {{"present_fsr_sharpness_reduction", "0.0"}}}});
+    MenuRow cas = Setting("SHARPENING", {{"LOW", {{"present_cas_additional_sharpness", "0.0"}}},
+                                         {"MEDIUM", {{"present_cas_additional_sharpness", "0.33"}}},
+                                         {"HIGH", {{"present_cas_additional_sharpness", "0.67"}}},
+                                         {"MAX", {{"present_cas_additional_sharpness", "1.0"}}}});
+    const auto effect = [] { return Unquote(Live("present_effect")); };
+    MenuRow sharpening;
+    sharpening.label = "SHARPENING";
+    sharpening.enabled = [effect] { return !SameValue(effect(), "bilinear"); };
+    sharpening.value = [effect, rcas = rcas.value, cas = cas.value] {
+      return SameValue(effect(), "cas") ? cas() : rcas();
+    };
+    sharpening.adjust = [effect, rcas = rcas.adjust, cas = cas.adjust](int direction) {
+      if (SameValue(effect(), "cas")) {
+        cas(direction);
+      } else {
+        rcas(direction);
+      }
+    };
+    rows.push_back(std::move(sharpening));
+  }
+  rows.push_back(Toggle("DITHERING", "present_dither"));
+  return std::make_unique<MenuScreen>("DISPLAY", std::move(rows),
+                                      [self = shared_from_this()] { return self->ResolutionLine(); });
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
+  std::vector<MenuRow> rows;
+  {
+    std::vector<Choice> scales;
+    for (int scale = 1; scale <= 4; ++scale) {
+      const std::string value = std::to_string(scale);
+      scales.push_back({value + "X", {{"draw_resolution_scale_x", value},
+                                      {"draw_resolution_scale_y", value}}});
+    }
+    rows.push_back(Setting("RESOLUTION SCALE", std::move(scales)));
+  }
+  // anisotropic_override holds the Xenos filter: 3, 4 and 5 are 4x, 8x and
+  // 16x; -1 keeps what each texture asks for.
+  rows.push_back(Setting("ANISOTROPIC FILTERING",
+                         {{"GAME", {{"anisotropic_override", "-1"}}},
+                          {"4X", {{"anisotropic_override", "3"}}},
+                          {"8X", {{"anisotropic_override", "4"}}},
+                          {"16X", {{"anisotropic_override", "5"}}}}));
+  rows.push_back(Toggle("TRILINEAR FILTERING", "force_trilinear_filtering"));
+  rows.push_back(Setting("TEXTURE DETAIL",
+                         {{"SOFT", {{"texture_mip_lod_bias", "0.5"}}},
+                          {"DEFAULT", {{"texture_mip_lod_bias", "0.0"}}},
+                          {"SHARP", {{"texture_mip_lod_bias", "-0.5"}}},
+                          {"SHARPEST", {{"texture_mip_lod_bias", "-1.0"}}}}));
+  // Larger mipmapped textures start at the first level that fits.
+  rows.push_back(Setting("TEXTURE SIZE", {{"FULL", {{"vulkan_texture_max_size", "0"}}},
+                                         {"1024", {{"vulkan_texture_max_size", "1024"}}},
+                                         {"512", {{"vulkan_texture_max_size", "512"}}},
+                                         {"256", {{"vulkan_texture_max_size", "256"}}}}));
+  rows.push_back(Setting("POST-PROCESS AA", {{"OFF", {{"swap_post_effect", "\"none\""}}},
+                                             {"FXAA", {{"swap_post_effect", "\"fxaa\""}}},
+                                             {"FXAA EXTREME",
+                                              {{"swap_post_effect", "\"fxaa_extreme\""}}}}));
+  // FXAA covers the whole frame, HUD included: the scene-only pass and
+  // ambient occlusion read a pre-HUD copy of the scene that ShiftGlue takes
+  // for FH1 and FH2 only, so on FM3 they turned FXAA off every frame
+  // (Cobalt sets swap_post_effect_scene_only off, src/cobalt_shift_app.h).
+  // FM3-ReGPU's cuts (src/render_rates.cpp): every Nth frame.
+  rows.push_back(Setting("CAR SHADOWS", {{"EVERY FRAME", {{"cobalt_shadow_rate", "1"}}},
+                                         {"HALF RATE", {{"cobalt_shadow_rate", "2"}}}}));
+  rows.push_back(Setting("CAR REFLECTIONS", {{"EVERY FRAME", {{"cobalt_reflect_rate", "1"}}},
+                                             {"HALF RATE", {{"cobalt_reflect_rate", "2"}}},
+                                             {"QUARTER RATE", {{"cobalt_reflect_rate", "4"}}}}));
+  rows.push_back(Setting("MIRROR", {{"EVERY FRAME", {{"cobalt_mirror_rate", "1"}}},
+                                    {"HALF RATE", {{"cobalt_mirror_rate", "2"}}}}));
+  rows.push_back(Setting("DISTANT CAR DETAIL", {{"GAME", {{"cobalt_far_car_lod", "0"}}},
+                                                {"LOW", {{"cobalt_far_car_lod", "3"}}},
+                                                {"LOWEST", {{"cobalt_far_car_lod", "4"}}}}));
+  // The image's tiling records are edited once, as it loads (src/scene_size.cpp).
+  rows.push_back(Setting("RACE SCENE SIZE", {{"720P", {{"cobalt_scene_size", "\"\""}}},
+                                             {"960X540", {{"cobalt_scene_size", "\"960x540\""}}},
+                                             {"800X450", {{"cobalt_scene_size", "\"800x450\""}}}},
+                         true));
+  // cobalt_low_end: the integrated-GPU preset (src/cobalt_shift_app.h). Its
+  // settings apply where the file leaves them at their defaults.
+  rows.push_back(Toggle("LOW-END PRESET", "cobalt_low_end", true));
+  return std::make_unique<MenuScreen>("GRAPHICS", std::move(rows),
+                                      [self = shared_from_this()] { return self->ResolutionLine(); });
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Audio() {
+  std::vector<MenuRow> rows;
+  rows.push_back(Toggle("MUTE", "audio_mute"));
+  return std::make_unique<MenuScreen>("AUDIO", std::move(rows));
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Gameplay() {
+  std::vector<MenuRow> rows;
+  // Read as the game boots (src/intro_skip.cpp).
+  rows.push_back(Toggle("SKIP INTRO AND LEGAL SCREENS", "cobalt_skip_intro"));
+  return std::make_unique<MenuScreen>("GAMEPLAY", std::move(rows), [] {
+    return std::string("FROM THE NEXT START");
+  });
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Root() {
+  std::vector<MenuRow> rows;
+  MenuRow resume;
+  resume.label = "RESUME";
+  resume.activate = [self = shared_from_this()] { self->host_ui_.Close(); };
+  rows.push_back(std::move(resume));
+  rows.push_back(Page("DISPLAY", &SettingsPages::Display));
+  rows.push_back(Page("GRAPHICS", &SettingsPages::Graphics));
+  rows.push_back(Page("AUDIO", &SettingsPages::Audio));
+  rows.push_back(Page("GAMEPLAY", &SettingsPages::Gameplay));
+  if (services_.quit) {
+    MenuRow quit;
+    quit.label = "QUIT GAME";
+    quit.activate = [self = shared_from_this()] {
+      self->host_ui_.Close();
+      self->services_.quit();
+    };
+    rows.push_back(std::move(quit));
+  }
+  return std::make_unique<MenuScreen>("PC SETTINGS", std::move(rows));
+}
+
+}  // namespace
+
+std::unique_ptr<hostui::MenuScreen> CreateSettingsMenu(hostui::HostUi& host_ui,
+                                                       config::HostConfig& config,
+                                                       SettingsServices services) {
+  if (!config.Load()) {
+    REXLOG_ERROR("Settings: cannot read {}; changes will not be saved",
+                 rex::path_to_utf8(config.path()));
+  }
+  return std::make_shared<SettingsPages>(host_ui, config, std::move(services))->Root();
+}
+
+}  // namespace cobalt::ui

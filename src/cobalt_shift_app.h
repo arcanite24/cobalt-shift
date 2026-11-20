@@ -10,8 +10,24 @@
 #include <rex/runtime.h>
 #include <rex/system/gpu_plugin.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <utility>
+
+#include <rex/filesystem.h>
+#include <rex/logging.h>
+#include <rex/system/interfaces/graphics.h>
+#include <rex/ui/keybinds.h>
+#include <rex/ui/presenter.h>
+#include <rex/ui/window.h>
+#include <rex/ui/windowed_app_context.h>
 
 REXCVAR_DECLARE(std::string, gpu_backend);
 
@@ -26,6 +42,10 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
 #include "disc2_content.h"
 #include "utility_drive.h"
 #include "crash_dump.h"
+#include "config/host_config.h"
+#include "ui/hostui/host_ui.h"
+#include "ui/settings_menu.h"
+#include "menu_hooks.h"
 
 class CobaltShiftApp : public rex::ReXApp {
  public:
@@ -35,6 +55,54 @@ class CobaltShiftApp : public rex::ReXApp {
       rex::ui::WindowedAppContext& ctx) {
     return std::unique_ptr<CobaltShiftApp>(new CobaltShiftApp(ctx, "cobalt_shift",
         PPCImageConfig));
+  }
+
+  // The settings the in-game menu (F6) writes, read by the SDK at start.
+  // A new file starts with only its header, so a fresh profile runs the
+  // defaults below (the bench profiles' baselines).
+  void OnConfigurePaths(rex::PathConfig& paths) override {
+    paths.config_path = paths.user_data_root / "config" / "cobalt_shift.toml";
+    std::error_code error;
+    std::filesystem::create_directories(paths.config_path.parent_path(), error);
+    if (!std::filesystem::exists(paths.config_path, error)) {
+      std::ofstream(paths.config_path)
+          << "# Cobalt Shift settings, written by the in-game menu (F6).\n";
+    }
+    host_config_ = std::make_unique<cobalt::config::HostConfig>(paths.config_path);
+  }
+
+  // F6, and Back+Start on a pad (the SDK's pad_chord_game_menu), as in
+  // Pinyon and Lavender Shift.
+  void OnPostSetup() override {
+    rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
+                          [this] { ToggleSettingsMenu(); });
+    // The main menu's PC SETTINGS row (src/menu_hooks.cpp) opens the same
+    // menu; it runs on a guest thread, so post it to the UI thread.
+    cobalt::menu_hooks::SetSettingsHandler([this] {
+      if (!window()) return;
+      window()->app_context().CallInUIThreadDeferred([this] {
+        if (!host_ui_ || !host_ui_->is_open()) ToggleSettingsMenu();
+      });
+    });
+    // COBALT_SHIFT_SETTINGS_SELF_TEST=<seconds>: open the menu, as F6 would,
+    // for scripted screenshots of its pages (Lavender's self test).
+    if (const char* delay = std::getenv("COBALT_SHIFT_SETTINGS_SELF_TEST")) {
+      const int seconds = std::max(1, std::atoi(delay));
+      std::thread([this, seconds] {
+        std::this_thread::sleep_for(std::chrono::seconds(seconds));
+        if (!window()) return;
+        window()->app_context().CallInUIThreadDeferred([this] {
+          if (!host_ui_ || !host_ui_->is_open()) ToggleSettingsMenu();
+        });
+      }).detach();
+    }
+  }
+
+  void OnShutdown() override {
+    rex::ui::UnregisterBind("bind_game_menu");
+    cobalt::menu_hooks::SetSettingsHandler(nullptr);
+    // Before the presenter and drawer it uses are torn down.
+    host_ui_.reset();
   }
 
   // Stage 0 renders through ShiftGlue's Xenos (PM4) plugin, rexgpu-fh1,
@@ -108,6 +176,14 @@ class CobaltShiftApp : public rex::ReXApp {
     // the image's own resolve declares its range and every resolve into it is
     // read back too (FM3-ReGPU's livery writeback, issue B2). An image of
     // those sizes rendered again every frame is a render target, skipped.
+    // swap_post_effect_scene_only: FXAA on the scene alone needs a pre-HUD
+    // copy of the scene that ShiftGlue takes for FH1 and FH2 only; without it
+    // the SDK skips FXAA every frame, so on FM3 it covers the HUD too.
+    // host_present_fps_limit: the presenter's own cap (60 by default) held
+    // a 120 fps game to 60 presents on a 120 Hz display; the frame limit
+    // paces the game, so the presenter shows each real frame once
+    // (pinyon_shift_fh1_source_presentation), as Lavender and Pinyon do.
+    //
     // present_render_pass_clear (Windows): the presenter clears the swapchain
     // image with vkCmdClearAttachments in the pass instead of a CLEAR load
     // op. On an Optimus laptop (blindvac: NVIDIA 930MX, driver 511.69, beside
@@ -131,7 +207,10 @@ class CobaltShiftApp : public rex::ReXApp {
                                                 "32x512,512x256,256x128"},
                                       std::pair{"fh1_readback_resolve_quiet_frames", "600"},
                                       std::pair{"fh1_readback_enclosing_sizes",
-                                                "2048x2048,1024x1024"}}) {
+                                                "2048x2048,1024x1024"},
+                                      std::pair{"swap_post_effect_scene_only", "false"},
+                                      std::pair{"pinyon_shift_fh1_source_presentation", "true"},
+                                      std::pair{"host_present_fps_limit", "0"}}) {
       if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
         rex::cvar::SetFlagByName(name, value);
       }
@@ -166,23 +245,15 @@ class CobaltShiftApp : public rex::ReXApp {
         }
       }
     }
-    // Above the default cap, split the GPU commands thread in two: decoding
-    // on one, register writes and draw recording on the other. Uncapped on
-    // the 5800X it took the grid from about 215 to 282 fps. At the 60 fps
-    // cap it only adds CPU (1.04 -> 1.21 cores), and the UHD 620 laptop gains
-    // little for 0.25 more cores, so the default and low-end setups keep one
-    // thread. A limit of 0 follows the display, so it isn't counted as raised.
-    if (rex::cvar::GetFlagSource("gpu_record_thread") == rex::cvar::Source::kDefault &&
-        !REXCVAR_GET(cobalt_low_end)) {
-      int render_limit = 0;
-      try {
-        render_limit = std::stoi(rex::cvar::GetFlagByName("pinyon_shift_fh1_render_fps_limit"));
-      } catch (...) {
-      }
-      if (render_limit > 30) {
-        rex::cvar::SetFlagByName("gpu_record_thread", "true");
-      }
-    }
+    // gpu_record_thread (split the GPU commands thread: decoding on one,
+    // register writes and draw recording on the other) stays off. It took the
+    // uncapped grid from about 215 to 282 fps on the 5800X and was turned on
+    // above the default cap, but it presents half-built frames: the main
+    // menu's car scene loses its sky (flat grey), car panels and menu text
+    // for a frame or a few, every second or so. Over 12 s on the menu it gave
+    // 35 such frames at a 60 fps cap and 17 at 144, and none with it off
+    // (desktop captures, 2026-11-19). --gpu_record_thread=true still turns it
+    // on, for measuring.
     // Texture signs as specialization constants at the default cap (or
     // low-end) only: they help a GPU-bound machine, but each draw then picks
     // a pipeline variant, which costs a CPU-bound one (multivac uncapped:
@@ -222,4 +293,51 @@ class CobaltShiftApp : public rex::ReXApp {
       rex::perf::SetCsvLogPath(perf_csv);
     }
   }
+
+ private:
+  rex::ui::Presenter* presenter() const {
+    auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+    return graphics ? graphics->presenter() : nullptr;
+  }
+
+  void ToggleSettingsMenu() {
+    if (host_ui_ && host_ui_->is_open()) {
+      host_ui_->Close();
+      return;
+    }
+    if (!host_config_) return;
+    if (!host_ui_) {
+      if (!presenter() || !immediate_drawer() || !window()) {
+        REXLOG_WARN("Host UI: presentation is not ready");
+        return;
+      }
+      host_ui_ = std::make_unique<cobalt::hostui::HostUi>(
+          *this, *presenter(), *immediate_drawer(), *window(),
+          static_cast<rex::input::InputSystem*>(runtime()->input_system()), game_data_root());
+    }
+    cobalt::ui::SettingsServices services;
+    services.draw_resolution_scale = [this]() -> uint32_t {
+      auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+      return graphics ? graphics->draw_resolution_scale() : 0;
+    };
+    services.output_size = [this]() -> std::optional<std::pair<uint32_t, uint32_t>> {
+      const uint32_t width = window() ? window()->GetActualPhysicalWidth() : 0;
+      const uint32_t height = window() ? window()->GetActualPhysicalHeight() : 0;
+      if (!width || !height) return std::nullopt;
+      if (rex::cvar::GetFlagByName("present_letterbox") != "true") return std::pair{width, height};
+      return uint64_t(width) * 9 > uint64_t(height) * 16 ? std::pair{height * 16 / 9, height}
+                                                         : std::pair{width, width * 9 / 16};
+    };
+    // A programmatic close skips the close-request handling; run it first,
+    // as the close button does.
+    services.quit = [this] {
+      app_context().CallInUIThread([this] {
+        if (window() && OnWindowCloseRequested()) window()->RequestClose();
+      });
+    };
+    host_ui_->Open(cobalt::ui::CreateSettingsMenu(*host_ui_, *host_config_, std::move(services)));
+  }
+
+  std::unique_ptr<cobalt::config::HostConfig> host_config_;
+  std::unique_ptr<cobalt::hostui::HostUi> host_ui_;
 };

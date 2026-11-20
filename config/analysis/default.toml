@@ -102,3 +102,61 @@ size = 0x1F8
 address = 0x822A5908
 name = "CobaltSceneTexturesMade"
 registers = ["r31"]
+
+# Intro skip (cobalt_skip_intro, src/intro_skip.cpp): the boot sequencer's
+# setter (this r3, entries r4), reached only through a virtual call from
+# sub_8225A870; at its first instruction the boot sequence's durations are
+# cut (FM3-ReGPU's src/hooks/boot_options.cpp, the same default.xex).
+[[midasm_hook]]
+address = 0x822BD7B8
+name = "CobaltIntroSequence"
+registers = ["r4"]
+
+# The F3 overlay's render frame count (src/frame_count.cpp): right after
+# FM3's only VdSwap call (bl at 0x824AF4F4).
+[[midasm_hook]]
+address = 0x824AF4F8
+name = "CobaltSourceFrame"
+registers = []
+
+# The main menu's MULTIPLAYER row becomes PC SETTINGS (cobalt_menu_settings,
+# src/menu_hooks.cpp). Its label: the builder sub_82394068 makes the row's
+# text object from IDS_Multiplayer (r5) with sub_828AFC40; the hook swaps in
+# an ID no table has.
+[[midasm_hook]]
+address = 0x82394414
+name = "CobaltMainMenuLabel"
+registers = ["r5"]
+
+# The string lookup sub_828B9CE0(table, id) after its prologue (r4 the ID):
+# "PC SETTINGS" for that ID; true jumps to the epilogue with r3 set.
+[[midasm_hook]]
+address = 0x828B9CF8
+name = "CobaltStringLookup"
+registers = []
+context = true
+jump_address_on_true = 0x828B9D4C
+
+# The main menu's select handler sub_82394FE0 at MULTIPLAYER's case (action
+# 11), before its online check sub_823933D0: opens the settings menu; true
+# jumps to the handler's common exit with r28 0 (no screen opened).
+[[midasm_hook]]
+address = 0x823951E4
+name = "CobaltMainMenuSettings"
+registers = []
+context = true
+jump_address_on_true = 0x82395B5C
+
+# The present interval for the frame, before its setter sub_821E1FA0 (r4 the
+# interval, 2 outside the race): the pre-race intro (object mode 2) at the
+# full rate (src/race_intro_rate.cpp). sub_8226E050 (object r31) and
+# sub_821F51C8 (object r19).
+[[midasm_hook]]
+address = 0x8226E1F0
+name = "CobaltRaceIntroRateA"
+registers = ["r31", "r4"]
+
+[[midasm_hook]]
+address = 0x821F5784
+name = "CobaltRaceIntroRateB"
+registers = ["r19", "r4"]
