@@ -39,7 +39,9 @@ $dc = $graphics.GetHdc()
 # 1 = client area only, 2 = PW_RENDERFULLCONTENT
 [void][CobaltWindowShot2]::PrintWindow($handle, $dc, 3)
 $graphics.ReleaseHdc($dc)
-$scale = [Math]::Min(1.0, 1280.0 / $width)
+# COBALT_SHOT_MAX_WIDTH: a larger cap, for judging edges at full size.
+$maxWidth = if ($env:COBALT_SHOT_MAX_WIDTH) { [double]$env:COBALT_SHOT_MAX_WIDTH } else { 1280.0 }
+$scale = [Math]::Min(1.0, $maxWidth / $width)
 $out = New-Object System.Drawing.Bitmap $bitmap, ([int]($width * $scale)), ([int]($height * $scale))
 $out.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
 $graphics.Dispose(); $bitmap.Dispose(); $out.Dispose()

@@ -256,6 +256,15 @@ class CobaltShiftApp : public rex::ReXApp {
     // In the Season Play race at Ladera, 800x450 ran 41.3 fps against
     // 37.7-38.3 at 960x540, with the whole HUD; --cobalt_scene_size=960x540
     // is sharper.
+    // The game's own MSAA (2x on the race scene), off in the SDK by default:
+    // with one sample a pixel FM3's edges stair-step at any resolution
+    // scale, and at 2x stretched to a 4K display they crawl. On an RTX 4080
+    // at 2x it stays at the 60 fps cap. The MSAA row turns it off; the
+    // low-end preset keeps it off.
+    if (!REXCVAR_GET(cobalt_low_end) &&
+        rex::cvar::GetFlagSource("fh1_msaa_single_sample") == rex::cvar::Source::kDefault) {
+      rex::cvar::SetFlagByName("fh1_msaa_single_sample", "false");
+    }
     if (REXCVAR_GET(cobalt_low_end)) {
       for (const auto& [name, value] :
            {std::pair{"fh1_skip_pixel_shaders", "8FEC358DC5728647"},

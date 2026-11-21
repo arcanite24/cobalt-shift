@@ -514,6 +514,13 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
     }
     rows.push_back(Setting("RESOLUTION SCALE", std::move(scales)));
   }
+  // The game's own MSAA: 2x on the race scene, 4x on the car reflections.
+  // Off, ShiftGlue keeps one sample of each pixel and every edge stair-steps
+  // at any resolution scale.
+  rows.push_back(Setting("MSAA", {{"ON", {{"fh1_msaa_single_sample", "false"},
+                                          {"fh1_msaa_2x", "false"}}},
+                                  {"OFF", {{"fh1_msaa_single_sample", "true"},
+                                           {"fh1_msaa_2x", "false"}}}}));
   // anisotropic_override holds the Xenos filter: 3, 4 and 5 are 4x, 8x and
   // 16x; -1 keeps what each texture asks for.
   rows.push_back(Setting("ANISOTROPIC FILTERING",
