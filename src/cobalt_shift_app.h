@@ -217,7 +217,17 @@ class CobaltShiftApp : public rex::ReXApp {
                                       // answer (host queries drop out), and the default
                                       // 1000 drew the glare over half the screen; 300 is a
                                       // moderate glare (picked by eye on a paused sun view).
-                                      std::pair{"query_occlusion_fake_sample_count", "300"}}) {
+                                      std::pair{"query_occlusion_fake_sample_count", "300"},
+                                      // The temporal upscalers and frame generation read
+                                      // the scene without FM3's HUD: FM3 draws the HUD
+                                      // first and puts the scene under it with pixel
+                                      // shader 8F98F16E32A856BA, so ShiftGlue copies the
+                                      // HUD layer before that draw and takes it back off
+                                      // the frame (fh1_native_executor.cpp). Only runs
+                                      // while something reads it.
+                                      std::pair{"fh1_hud_pass", "fm3"},
+                                      std::pair{"fh1_hud_scene_pixel_shader",
+                                                "8F98F16E32A856BA"}}) {
       if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
         rex::cvar::SetFlagByName(name, value);
       }
@@ -337,6 +347,16 @@ class CobaltShiftApp : public rex::ReXApp {
       if (rex::cvar::GetFlagByName("present_letterbox") != "true") return std::pair{width, height};
       return uint64_t(width) * 9 > uint64_t(height) * 16 ? std::pair{height * 16 / 9, height}
                                                          : std::pair{width, width * 9 / 16};
+    };
+    services.upscalers = [this]() -> std::vector<rex::ui::UpscalerInfo> {
+      auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+      auto* presenter = graphics ? graphics->presenter() : nullptr;
+      return presenter ? presenter->GetUpscalers() : rex::ui::GetSpatialUpscalerInfos();
+    };
+    services.frame_generators = [this]() -> std::vector<rex::ui::UpscalerInfo> {
+      auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+      auto* presenter = graphics ? graphics->presenter() : nullptr;
+      return presenter ? presenter->GetFrameGenerators() : std::vector<rex::ui::UpscalerInfo>{};
     };
     // A programmatic close skips the close-request handling; run it first,
     // as the close button does.

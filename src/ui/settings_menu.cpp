@@ -2,8 +2,9 @@
 //
 // The in-game settings menu (F6), after Lavender Shift's (src/ui/settings_menu.cpp
 // there): the same rows and rules where FM3 has the setting, over the same host
-// UI. Only the spatial output scalers are offered: the temporal ones (FSR 2/3,
-// DLSS) need the depth and motion that ShiftGlue builds for FH1 and FH2 only.
+// UI. The temporal output scalers (FSR 2/3, DLSS) and frame generation read the
+// depth, camera motion and HUD-free frame that ShiftGlue builds for FM3 with
+// fh1_hud_pass fm3 (src/cobalt_shift_app.h).
 
 #include "ui/settings_menu.h"
 
@@ -17,6 +18,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -72,6 +75,23 @@ bool SameValue(std::string_view a, std::string_view b) {
 
 std::string Live(const std::string& name) { return rex::cvar::GetFlagByName(name); }
 
+std::string Upper(std::string text) {
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char c) { return char(std::toupper(c)); });
+  return text;
+}
+
+bool IsTemporalEffect(std::string_view effect) {
+  return SameValue(effect, "fsr2") || SameValue(effect, "fsr3") || SameValue(effect, "dlss");
+}
+
+std::string TemporalUpscalerLabel(std::string_view id) {
+  return SameValue(id, "fsr2")   ? "FSR 2"
+         : SameValue(id, "fsr3") ? "FSR 3"
+         : SameValue(id, "dlss") ? "DLSS"
+                                 : Upper(std::string(id));
+}
+
 // The values the restart rows started this session with, read when the menu
 // first opens (before any of its changes), for their RESTART badge.
 std::map<std::string, std::string>& StartValues() {
@@ -112,9 +132,17 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   MenuRow Toggle(std::string label, std::string name, bool restart = false);
   MenuRow Page(std::string label, std::unique_ptr<MenuScreen> (SettingsPages::*page)());
   std::string ResolutionLine() const;
+  bool TemporalUpscalerAvailable(std::string_view id) const {
+    if (!services_.upscalers) return false;
+    for (const rex::ui::UpscalerInfo& info : services_.upscalers()) {
+      if (SameValue(info.id, id)) return info.available;
+    }
+    return false;
+  }
   void Save();
 
   std::unique_ptr<MenuScreen> Display();
+  std::unique_ptr<MenuScreen> Upscaling();
   std::unique_ptr<MenuScreen> Graphics();
   std::unique_ptr<MenuScreen> Audio();
   std::unique_ptr<MenuScreen> Gameplay();
@@ -216,15 +244,27 @@ std::string SettingsPages::ResolutionLine() const {
     return line;
   }
   const auto [output_width, output_height] = *output;
+  const std::string effect = Unquote(Live("present_effect"));
   if (output_width == render_width && output_height == render_height) {
+    if (IsTemporalEffect(effect) && TemporalUpscalerAvailable(effect)) {
+      return line + ", " + TemporalUpscalerLabel(effect) + " ANTI-ALIASES AT THAT SIZE";
+    }
     return line + ", SHOWN AT THAT SIZE";
   }
   if (output_width * output_height < render_width * render_height) {
     return line + ", DOWNSCALED TO " + size(output_width, output_height);
   }
-  const std::string effect = Unquote(Live("present_effect"));
-  return line + (SameValue(effect, "fsr") ? ", FSR 1 UPSCALES TO " : ", STRETCHED TO ") +
-         size(output_width, output_height);
+  std::string upscaler = SameValue(effect, "fsr")   ? ", FSR 1 UPSCALES TO "
+                         : SameValue(effect, "gsr") ? ", GSR UPSCALES TO "
+                         : IsTemporalEffect(effect)
+                             ? ", " + TemporalUpscalerLabel(effect) + " UPSCALES TO "
+                             : std::string(", STRETCHED TO ");
+  std::string unavailable;
+  if (IsTemporalEffect(effect) && !TemporalUpscalerAvailable(effect)) {
+    upscaler = ", FSR 1 UPSCALES TO ";
+    unavailable = " (" + TemporalUpscalerLabel(effect) + " UNAVAILABLE)";
+  }
+  return line + upscaler + size(output_width, output_height) + unavailable;
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Display() {
@@ -290,11 +330,48 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
     };
     rows.push_back(std::move(rate));
   }
-  rows.push_back(Setting("OUTPUT SCALING", {{"BILINEAR", {{"present_effect", "\"bilinear\""}}},
-                                            {"CAS", {{"present_effect", "\"cas\""}}},
-                                            {"FSR 1", {{"present_effect", "\"fsr\""}}}}));
-  // RCAS's sharpness under FSR 1, or CAS's own under CAS: each effect keeps
-  // its level. CAS always sharpens: 0, its default, is its usual amount.
+  // Pinyon's UP-8.2: a generated frame after each real one. Windows only,
+  // where FSR 3, DLSS and LSFG have run.
+#if defined(_WIN32)
+  if (services_.frame_generators) {
+    std::vector<Choice> generators = {{"OFF", {{"present_frame_generation", "\"off\""}}}};
+    const std::string saved = Unquote(Live("present_frame_generation"));
+    for (const rex::ui::UpscalerInfo& info : services_.frame_generators()) {
+      if (info.available || SameValue(saved, info.id)) {
+        generators.push_back({SameValue(info.id, "fsr3") ? std::string("FSR 3") : Upper(info.id),
+                              {{"present_frame_generation", "\"" + info.id + "\""}}});
+      }
+    }
+    if (generators.size() > 1) {
+      rows.push_back(Setting("FRAME GENERATION", std::move(generators)));
+    }
+  }
+#endif
+  {
+    std::vector<Choice> scaling = {{"BILINEAR", {{"present_effect", "\"bilinear\""}}},
+                                   {"CAS", {{"present_effect", "\"cas\""}}},
+                                   {"FSR 1", {{"present_effect", "\"fsr\""}}}};
+    std::vector<rex::ui::UpscalerInfo> upscalers =
+        services_.upscalers ? services_.upscalers() : std::vector<rex::ui::UpscalerInfo>{};
+    std::stable_sort(upscalers.begin(), upscalers.end(),
+                     [](const auto& a, const auto& b) { return a.id < b.id; });
+    // Snapdragon GSR 1, spatial like FSR 1, where the presenter has it.
+    for (const rex::ui::UpscalerInfo& info : upscalers) {
+      if (info.id == "gsr" && info.available) {
+        scaling.push_back({"GSR", {{"present_effect", "\"gsr\""}}});
+      }
+    }
+    for (const rex::ui::UpscalerInfo& info : upscalers) {
+      if (info.kind == rex::ui::UpscalerKind::kTemporal && info.available) {
+        scaling.push_back(
+            {TemporalUpscalerLabel(info.id), {{"present_effect", "\"" + info.id + "\""}}});
+      }
+    }
+    rows.push_back(Setting("OUTPUT SCALING", std::move(scaling)));
+  }
+  // RCAS's sharpness under FSR 1 and the temporal upscalers, or CAS's own
+  // under CAS: each effect keeps its level. CAS always sharpens: 0, its
+  // default, is its usual amount. GSR has no RCAS pass.
   {
     MenuRow rcas = Setting("SHARPENING", {{"OFF", {{"present_fsr_sharpness_reduction", "2.0"}}},
                                           {"LOW", {{"present_fsr_sharpness_reduction", "1.0"}}},
@@ -308,7 +385,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
     const auto effect = [] { return Unquote(Live("present_effect")); };
     MenuRow sharpening;
     sharpening.label = "SHARPENING";
-    sharpening.enabled = [effect] { return !SameValue(effect(), "bilinear"); };
+    sharpening.enabled = [effect] {
+      return !SameValue(effect(), "bilinear") && !SameValue(effect(), "gsr");
+    };
     sharpening.value = [effect, rcas = rcas.value, cas = cas.value] {
       return SameValue(effect(), "cas") ? cas() : rcas();
     };
@@ -322,9 +401,107 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
     rows.push_back(std::move(sharpening));
   }
   rows.push_back(Toggle("DITHERING", "present_dither"));
-  return std::make_unique<MenuScreen>("DISPLAY", std::move(rows),
-                                      [self = shared_from_this()] { return self->ResolutionLine(); });
+  rows.push_back(Page("UPSCALING AND FRAME GENERATION", &SettingsPages::Upscaling));
+  auto note = [self = shared_from_this()] {
+    const std::string generator = Unquote(Live("present_frame_generation"));
+    if (!generator.empty() && !SameValue(generator, "off")) {
+      // Below about 50 real frames a second the generated ones show their
+      // errors and the input lag grows (AMD's and NVIDIA's guidance).
+      const double shown_per_real =
+          SameValue(generator, "lsfg")
+              ? std::clamp(std::atof(Live("present_frame_generation_multiplier").c_str()), 2.0,
+                           4.0)
+              : 2.0;
+      // FRAME RATE's limit is half the real frame rate (see above).
+      const int limit = frontend_rate::PlayerLimit();
+      if (limit > 0 && limit < 1000) {
+        return fmt::format("FRAME GENERATION: {} REAL FRAMES A SECOND, {} SHOWN", 2 * limit,
+                           int(2 * limit * shown_per_real));
+      }
+    }
+    return self->ResolutionLine();
+  };
+  return std::make_unique<MenuScreen>("DISPLAY", std::move(rows), std::move(note));
 }
+
+// What each provider lets the player choose beyond OUTPUT SCALING, SHARPENING
+// and FRAME GENERATION on DISPLAY (Lavender's issue #1094). The upscale mode
+// (DLAA, quality, ...) follows from the render size and the output size
+// (RESOLUTION SCALE on GRAPHICS and the window), as the providers pick it, so
+// the page shows it rather than setting it.
+std::unique_ptr<MenuScreen> SettingsPages::Upscaling() {
+  std::vector<MenuRow> rows;
+  const auto offered = [](const std::vector<rex::ui::UpscalerInfo>& infos, std::string_view id) {
+    return std::any_of(infos.begin(), infos.end(),
+                       [&](const auto& info) { return SameValue(info.id, id) && info.available; });
+  };
+  const std::vector<rex::ui::UpscalerInfo> generators =
+      services_.frame_generators ? services_.frame_generators()
+                                 : std::vector<rex::ui::UpscalerInfo>{};
+  if (TemporalUpscalerAvailable("dlss")) {
+    // J and K are DLSS 4's transformer model, L and M DLSS 4.5's; DEFAULT is
+    // the runtime's choice, which the NVIDIA app's override replaces.
+    rows.push_back(Setting("DLSS MODEL", {{"DEFAULT", {{"present_dlss_preset", "\"default\""}}},
+                                          {"J (TRANSFORMER)", {{"present_dlss_preset", "\"j\""}}},
+                                          {"K (TRANSFORMER)", {{"present_dlss_preset", "\"k\""}}},
+                                          {"L (TRANSFORMER 2)", {{"present_dlss_preset", "\"l\""}}},
+                                          {"M (TRANSFORMER 2)", {{"present_dlss_preset", "\"m\""}}}}));
+  }
+  // ShiftGlue's texture_mip_lod_bias_upscaler: under FSR 2/3 or DLSS each
+  // texture picks the mip the output size would, log2(render / output) on
+  // top of TEXTURE DETAIL.
+  if (TemporalUpscalerAvailable("dlss") || TemporalUpscalerAvailable("fsr2") ||
+      TemporalUpscalerAvailable("fsr3")) {
+    rows.push_back(Setting("UPSCALED TEXTURE DETAIL",
+                           {{"OUTPUT SIZE", {{"texture_mip_lod_bias_upscaler", "true"}}},
+                            {"RENDER SIZE", {{"texture_mip_lod_bias_upscaler", "false"}}}}));
+  }
+  rows.push_back(Toggle("HUD KEPT OUT OF GENERATED FRAMES", "present_frame_generation_hud"));
+  if (offered(generators, "lsfg")) {
+    // Frames shown per real one; FSR 3 and DLSS stay at 2X.
+    rows.push_back(Setting("LSFG FRAMES", {{"2X", {{"present_frame_generation_multiplier", "2"}}},
+                                           {"3X", {{"present_frame_generation_multiplier", "3"}}},
+                                           {"4X", {{"present_frame_generation_multiplier", "4"}}}}));
+    rows.push_back(Setting("LSFG MODE", {{"QUALITY", {{"present_lsfg_performance", "false"}}},
+                                         {"PERFORMANCE", {{"present_lsfg_performance", "true"}}}},
+                           true));
+    rows.push_back(Setting("LSFG FLOW SCALE", {{"100%", {{"present_lsfg_flow_scale", "1.0"}}},
+                                               {"75%", {{"present_lsfg_flow_scale", "0.75"}}},
+                                               {"50%", {{"present_lsfg_flow_scale", "0.5"}}},
+                                               {"25%", {{"present_lsfg_flow_scale", "0.25"}}}},
+                           true));
+  }
+  auto note = [this] {
+    const std::string effect = Unquote(Live("present_effect"));
+    const auto output = services_.output_size ? services_.output_size() : std::nullopt;
+    uint32_t scale = services_.draw_resolution_scale ? services_.draw_resolution_scale() : 0;
+    if (!scale) {
+      const auto value = Number(Live("draw_resolution_scale_x"));
+      scale = value && *value >= 1 ? uint32_t(*value) : 1;
+    }
+    const uint32_t render_width = 1280 * scale;
+    if (!IsTemporalEffect(effect) || !TemporalUpscalerAvailable(effect) || !output ||
+        !output->first) {
+      return std::string("SET OUTPUT SCALING TO DLSS OR FSR FOR AN UPSCALE MODE");
+    }
+    // The thresholds the DLSS feature uses (the SDK's vulkan_dlss_upscaler.cpp);
+    // FSR takes the ratio itself.
+    const float ratio = float(output->first) / float(render_width);
+    const char* mode = ratio <= 1.01f  ? (SameValue(effect, "dlss") ? "DLAA" : "NATIVE AA")
+                       : ratio <= 1.55f ? "QUALITY"
+                       : ratio <= 1.8f  ? "BALANCED"
+                       : ratio <= 2.5f  ? "PERFORMANCE"
+                                        : "ULTRA PERFORMANCE";
+    return fmt::format("{} MODE: {} ({:.2f}X), SET BY RESOLUTION SCALE",
+                       TemporalUpscalerLabel(effect), mode, ratio);
+  };
+  auto screen = std::make_unique<MenuScreen>("UPSCALING AND FRAME GENERATION", std::move(rows),
+                                             std::move(note));
+  screen->set_body("LSFG settings apply after a restart. LSFG runs from your own Lossless "
+                   "Scaling (Steam) or the Lossless.dll set as present_lsfg_dll.");
+  return screen;
+}
+
 
 std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   std::vector<MenuRow> rows;
