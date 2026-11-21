@@ -227,7 +227,15 @@ class CobaltShiftApp : public rex::ReXApp {
                                       // while something reads it.
                                       std::pair{"fh1_hud_pass", "fm3"},
                                       std::pair{"fh1_hud_scene_pixel_shader",
-                                                "8F98F16E32A856BA"}}) {
+                                                "8F98F16E32A856BA"},
+                                      // FM3's crowd (vertex shader 46E284BFDE965B1E)
+                                      // keeps the camera's view-projection in c0-c3 and
+                                      // places each spectator with c6-c9, so taken as an
+                                      // object matrix it gave the stands the road's
+                                      // motion turned around. It stands still: the
+                                      // camera's motion is right for it.
+                                      std::pair{"fh1_object_motion_skip_vertex_shaders",
+                                                "46E284BFDE965B1E"}}) {
       if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
         rex::cvar::SetFlagByName(name, value);
       }
