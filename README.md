@@ -11,6 +11,8 @@ behaviour comes second.
 repository's issues.
 
 - [docs/RESEARCH.md](docs/RESEARCH.md): what to take from other 360 recomp projects (items CB-*).
+- [docs/NATIVE_RENDERER_RESEARCH.md](docs/NATIVE_RENDERER_RESEARCH.md): whether FM3 can drop the
+  PM4 emulation for a D3D-level renderer (items NR-*).
 
 You bring your own copy of the game. This repository never contains game files, disc images,
 dumps, generated code or extracted shaders. `tools/cobalt_setup.py` lays your discs out under

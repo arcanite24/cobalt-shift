@@ -1,0 +1,36 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Fast smoke + guest_native verify + first lockstep 3D capture on Ladera Short Reverse
+# (using .local/seeds/after-first-race with --cobalt_skip_intro=true --cobalt_fast_loading=true)
+
+# Clear title / press A / START through showcase -> main menu -> Go Race -> Season Play -> Start Race
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 912 0000 0 0 0 0 0 0
+input 1080 1000 0 0 0 0 0 0
+input 1092 0000 0 0 0 0 0 0
+input 1260 1000 0 0 0 0 0 0
+input 1272 0000 0 0 0 0 0 0
+input 1500 1000 0 0 0 0 0 0
+input 1512 0000 0 0 0 0 0 0
+input 1800 1000 0 0 0 0 0 0
+input 1812 0000 0 0 0 0 0 0
+input 2100 1000 0 0 0 0 0 0
+input 2112 0000 0 0 0 0 0 0
+input 2400 1000 0 0 0 0 0 0
+input 2412 0000 0 0 0 0 0 0
+
+# Wait for race vehicle pose updates (game_mode == 0)
+wait 2500 4500 freeroam
+capture 2680 02_race_grid_chase
+# Cycle camera view (BACK = 0x0020 in FM3)
+input 2700 0020 0 0 0 0 0 0
+input 2712 0000 0 0 0 0 0 0
+capture 2760 03_race_grid_cam2
+stop 2790

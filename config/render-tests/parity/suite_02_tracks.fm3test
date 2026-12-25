@@ -1,0 +1,33 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 02: Full-Circuit Moving Race Sections on Ladera Short Reverse (throttle + steering / AI)
+
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 912 0000 0 0 0 0 0 0
+input 1080 1000 0 0 0 0 0 0
+input 1092 0000 0 0 0 0 0 0
+input 1260 1000 0 0 0 0 0 0
+input 1272 0000 0 0 0 0 0 0
+input 1500 1000 0 0 0 0 0 0
+input 1512 0000 0 0 0 0 0 0
+input 1800 1000 0 0 0 0 0 0
+input 1812 0000 0 0 0 0 0 0
+input 2100 1000 0 0 0 0 0 0
+input 2112 0000 0 0 0 0 0 0
+input 2400 1000 0 0 0 0 0 0
+input 2412 0000 0 0 0 0 0 0
+
+wait 2500 4500 freeroam
+input 2660 0000 0 255 0 0 0 0
+capture 2820 01_straight_pack
+capture 3050 02_turn1_approach
+capture 3300 03_mid_circuit
+capture 3600 04_back_section
+stop 3640

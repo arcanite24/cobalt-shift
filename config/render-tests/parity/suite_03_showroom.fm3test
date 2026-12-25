@@ -1,0 +1,15 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 03: Showroom / Car Showcase (UITrack 3D main menu showcase after load completes)
+
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+# Stay on main menu showcase (uitrack) after idle menu fades so 3D showcase is unobstructed
+capture 1280 01_showroom_front
+capture 1520 02_showroom_orbit
+stop 1560

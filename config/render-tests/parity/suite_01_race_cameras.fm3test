@@ -1,0 +1,49 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 01: Race Grid + 5-Frame Temporal Burst + Driving Camera Sweep (Ladera Short Reverse)
+
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 912 0000 0 0 0 0 0 0
+input 1080 1000 0 0 0 0 0 0
+input 1092 0000 0 0 0 0 0 0
+input 1260 1000 0 0 0 0 0 0
+input 1272 0000 0 0 0 0 0 0
+input 1500 1000 0 0 0 0 0 0
+input 1512 0000 0 0 0 0 0 0
+input 1800 1000 0 0 0 0 0 0
+input 1812 0000 0 0 0 0 0 0
+input 2100 1000 0 0 0 0 0 0
+input 2112 0000 0 0 0 0 0 0
+input 2400 1000 0 0 0 0 0 0
+input 2412 0000 0 0 0 0 0 0
+
+wait 2500 4500 freeroam
+capture 2660 01_grid_chase
+
+# 5-frame temporal burst on grid/launch for temporal_loss verification
+input 2670 0000 0 255 0 0 0 0
+capture 2690 02_burst_f0
+capture 2692 02_burst_f1
+capture 2694 02_burst_f2
+capture 2696 02_burst_f3
+capture 2698 02_burst_f4
+
+# Drive forward under full throttle and cycle camera views (RB = 0x0200 in FM3)
+capture 2860 03_driving_chase
+input 2870 0200 0 255 0 0 0 0
+input 2882 0000 0 255 0 0 0 0
+capture 2930 04_driving_cam2
+input 2940 0200 0 255 0 0 0 0
+input 2952 0000 0 255 0 0 0 0
+capture 3000 05_driving_cam3
+input 3010 0200 0 255 0 0 0 0
+input 3022 0000 0 255 0 0 0 0
+capture 3070 06_driving_cam4
+stop 3100

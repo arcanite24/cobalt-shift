@@ -1,29 +1,24 @@
 // Cobalt Shift - Forza Motorsport 3 on ShiftGlue
 //
-// Named events from the host UI and the settings menu (carried from Lavender
-// Shift): what was opened and changed, so a log shows what happened just
-// before a problem. Lavender also keeps them in a session event file; Cobalt
-// writes them to the log only.
+// Named diagnostic events and optional session JSONL event file.
 
 #pragma once
 
+#include <filesystem>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include <rex/logging.h>
-
 namespace cobalt::diagnostics {
 
-using Field = std::pair<std::string_view, std::string>;
+void Initialize(const std::filesystem::path& user_root);
+const std::string& SessionId();
+std::filesystem::path LogsDir();
 
-inline void RecordEvent(std::string_view event, std::initializer_list<Field> fields = {}) {
-  std::string line;
-  for (const auto& [name, value] : fields) {
-    line += (line.empty() ? "" : " ") + std::string(name) + "=" + value;
-  }
-  REXLOG_INFO("event {} {}", event, line);
-}
+using Field = std::pair<std::string_view, std::string>;
+void RecordEvent(std::string_view event, std::initializer_list<Field> fields = {});
+void RecordEvent(std::string_view event, std::span<const Field> fields);
 
 }  // namespace cobalt::diagnostics

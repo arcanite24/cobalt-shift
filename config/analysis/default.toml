@@ -27,9 +27,23 @@ direct_calls_bypass_thunk = true
 # end or race), for the front end's frame limit (src/frontend_rate.cpp).
 # 0x821F6AF8: the main loop's frame time, 0x822E6AD0: the race start sequence
 # (src/frozen_grid.cpp).
+# Native renderer bridge hooks (src/native_renderer/forzatech_bridge/forzatech_bridge.cpp):
+# 0x821E9B50 (race camera handoff), 0x8221E788 (CPresentationCamera::SetViewMatrix),
+# 0x824BA640 (Stage 2 RunCommandBuffer bypass), 0x82A0F5D8/82A0F9C8/82A0EB40/
+# 82A0F020/82A0FE18 (Stage 3 direct D3D draw elision).
+# Native guest_native replacements (src/guest_native/):
+# 0x821EDB30 (CRT pow), 0x82A884F8 (LZX decoder), 0x821E5FA8 (FMOD XAudio1 submit),
+# 0x829A5770 (FMOD ParamEQ read thunk), 0x828E6B10/828E6B70/8222C108/8222C1A0
+# (CAudioThread deferred thunks), 0x82580EC0 (XHV voice tick), 0x82703C18/0x8242A2C0
+# (UI4 update + custom renderer), 0x82836508/0x82838518 (world scene cull).
 host_overridden_functions = [0x824AAA68, 0x827B5088, 0x827B4D30, 0x82592168, 0x827B4E40,
                              0x827FF238, 0x827FDB88, 0x828329C8, 0x824B4068, 0x828F8858,
-                             0x82798890, 0x821F6AF8, 0x822E6AD0]
+                             0x82798890, 0x821F6AF8, 0x822E6AD0,
+                             0x821E9B50, 0x8221E788, 0x824BA640,
+                             0x82A0F5D8, 0x82A0F9C8, 0x82A0EB40, 0x82A0F020, 0x82A0FE18,
+                             0x821EDB30, 0x82A884F8, 0x821E5FA8, 0x829A5770,
+                             0x828E6B10, 0x828E6B70, 0x8222C108, 0x8222C1A0,
+                             0x82580EC0, 0x82703C18, 0x8242A2C0, 0x82836508, 0x82838518]
 fold_rodata_loads = true
 host_local_register_saves = true
 host_local_lr = true

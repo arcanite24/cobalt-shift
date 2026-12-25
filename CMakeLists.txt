@@ -35,8 +35,59 @@ endif()
 
 include(cmake/rexglue.cmake)
 
+set(COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR "" CACHE PATH
+    "Optional path to a sibling shift-engine checkout providing libs/forzatech_render")
+if(NOT COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../shift-engine/libs/forzatech_render/include/shift/forzatech_render_api.h")
+    get_filename_component(COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/../shift-engine" ABSOLUTE)
+endif()
+if(COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
+   EXISTS "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include/shift/forzatech_render_api.h")
+    set(COBALT_SHIFT_HAS_FORZATECH_RENDER TRUE)
+    if(WIN32)
+        set(COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
+            "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/shift_forzatech_render.dll")
+    else()
+        set(COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
+            "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/libshift_forzatech_render.so")
+    endif()
+    message(STATUS "ForzaTech native renderer bridge enabled: ${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}")
+else()
+    set(COBALT_SHIFT_HAS_FORZATECH_RENDER FALSE)
+endif()
+
+if(COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
+   EXISTS "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_audio/include/shift/forzatech_audio_api.h")
+    set(COBALT_SHIFT_HAS_FORZATECH_AUDIO TRUE)
+    if(WIN32)
+        set(COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
+            "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/shift_forzatech_audio.dll")
+    else()
+        set(COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
+            "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/libshift_forzatech_audio.so")
+    endif()
+    message(STATUS "ForzaTech native audio bridge enabled: ${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}")
+else()
+    set(COBALT_SHIFT_HAS_FORZATECH_AUDIO FALSE)
+endif()
+
 set(COBALT_SHIFT_SOURCES
     src/main.cpp
+    src/diagnostics.cpp
+    src/fm3_render_test.cpp
+    src/native_renderer/guest_output_renderer.cpp
+    src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
+    src/native_audio/forzatech_audio_bridge.cpp
+    src/guest_native/guest_native.cpp
+    src/guest_native/crt_math.cpp
+    src/guest_native/lzx_decoder.cpp
+    src/guest_native/fmod_output.cpp
+    src/guest_native/fmod_dsp.cpp
+    src/guest_native/audio_update.cpp
+    src/guest_native/voice_chat.cpp
+    src/guest_native/ui_update.cpp
+    src/guest_native/scene_cull.cpp
     src/utility_drive.cpp
     src/disc2_content.cpp
     src/lzx.cpp
@@ -81,3 +132,34 @@ endif()
 
 # rexgpu-fh1 is ShiftGlue's Xenos (PM4) GPU plugin: the Stage 0 path.
 rexglue_setup_target(cobalt_shift GPU_PLUGINS fh1)
+
+if(COBALT_SHIFT_HAS_FORZATECH_RENDER)
+    target_include_directories(cobalt_shift PRIVATE
+        "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    target_compile_definitions(cobalt_shift PRIVATE
+        COBALT_SHIFT_HAS_FORZATECH_RENDER=1
+        COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL="${COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
+    if(WIN32 AND EXISTS "${COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
+        add_custom_target(cobalt_shift_stage_forzatech_render ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}" "$<TARGET_FILE_DIR:cobalt_shift>"
+            DEPENDS cobalt_shift "${COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}"
+            COMMENT "Staging shift_forzatech_render.dll beside cobalt_shift"
+            VERBATIM)
+    endif()
+endif()
+if(COBALT_SHIFT_HAS_FORZATECH_AUDIO)
+    target_include_directories(cobalt_shift PRIVATE
+        "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_audio/include")
+    target_compile_definitions(cobalt_shift PRIVATE
+        COBALT_SHIFT_HAS_FORZATECH_AUDIO=1
+        COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL="${COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
+    if(WIN32 AND EXISTS "${COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
+        add_custom_target(cobalt_shift_stage_forzatech_audio ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}" "$<TARGET_FILE_DIR:cobalt_shift>"
+            DEPENDS cobalt_shift "${COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}"
+            COMMENT "Staging shift_forzatech_audio.dll beside cobalt_shift"
+            VERBATIM)
+    endif()
+endif()

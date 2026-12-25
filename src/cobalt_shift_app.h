@@ -42,6 +42,12 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
 #include "disc2_content.h"
 #include "utility_drive.h"
 #include "crash_dump.h"
+#include "diagnostics.h"
+#include "fm3_render_test.h"
+#include "guest_native/guest_native.h"
+#include "native_audio/forzatech_audio_bridge.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
+#include "native_renderer/guest_output_renderer.h"
 #include "config/host_config.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
@@ -62,6 +68,7 @@ class CobaltShiftApp : public rex::ReXApp {
   // A new file starts with only its header, so a fresh profile runs the
   // defaults below (the bench profiles' baselines).
   void OnConfigurePaths(rex::PathConfig& paths) override {
+    cobalt::diagnostics::Initialize(paths.user_data_root);
     paths.config_path = paths.user_data_root / "config" / "cobalt_shift.toml";
     std::error_code error;
     std::filesystem::create_directories(paths.config_path.parent_path(), error);
@@ -75,6 +82,41 @@ class CobaltShiftApp : public rex::ReXApp {
   // F6, and Back+Start on a pad (the SDK's pad_chord_game_menu), as in
   // Pinyon and Lavender Shift.
   void OnPostSetup() override {
+    auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+    cobalt::native_renderer::InstallGuestOutputRenderer(graphics);
+    {
+      cobalt::native_renderer::forzatech_bridge::MountConfig mount;
+      mount.game_root = game_data_root();
+      const std::string disc2_flag = rex::cvar::GetFlagByName("cobalt_disc2_root");
+      const std::filesystem::path disc2 =
+          disc2_flag.empty() ? game_data_root().parent_path() / "disc2-raw"
+                             : std::filesystem::path(disc2_flag);
+      std::error_code ec;
+      if (std::filesystem::is_directory(disc2, ec)) {
+        mount.dlc_dir = disc2;
+      }
+      cobalt::native_renderer::forzatech_bridge::Install(graphics, mount);
+    }
+    {
+      cobalt::native_audio::forzatech_audio_bridge::MountConfig audio_mount;
+      audio_mount.game_root = game_data_root();
+      const std::string disc2_flag = rex::cvar::GetFlagByName("cobalt_disc2_root");
+      const std::filesystem::path disc2 =
+          disc2_flag.empty() ? game_data_root().parent_path() / "disc2-raw"
+                             : std::filesystem::path(disc2_flag);
+      std::error_code ec;
+      if (std::filesystem::is_directory(disc2, ec)) {
+        audio_mount.dlc_dir = disc2;
+      }
+      audio_mount.cache_dir = user_data_root() / "cache" / "native_audio";
+      audio_mount.input_system =
+          runtime() ? static_cast<rex::input::InputSystem*>(runtime()->input_system()) : nullptr;
+      cobalt::native_audio::forzatech_audio_bridge::Install(audio_mount);
+    }
+    cobalt::fm3_render_test::Start(graphics, &app_context(), window(), [this] {
+      cobalt::guest_native::RecordSummary();
+    });
+
     rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
                           [this] { ToggleSettingsMenu(); });
     // The main menu's PC SETTINGS row (src/menu_hooks.cpp) opens the same
@@ -100,6 +142,12 @@ class CobaltShiftApp : public rex::ReXApp {
   }
 
   void OnShutdown() override {
+    cobalt::fm3_render_test::Stop();
+    cobalt::guest_native::RecordSummary();
+    cobalt::native_audio::forzatech_audio_bridge::Uninstall();
+    auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+    cobalt::native_renderer::forzatech_bridge::Uninstall(graphics);
+    cobalt::native_renderer::UninstallGuestOutputRenderer(graphics);
     rex::ui::UnregisterBind("bind_game_menu");
     cobalt::menu_hooks::SetSettingsHandler(nullptr);
     // Before the presenter and drawer it uses are torn down.
@@ -110,6 +158,7 @@ class CobaltShiftApp : public rex::ReXApp {
   // unless --gpu_plugin names another one.
   void OnPreSetup(rex::RuntimeConfig& config) override {
     cobalt::InstallCrashDump({});
+    cobalt::fm3_render_test::Configure(config);
     if (config.gpu_plugin.empty()) {
       config.gpu_plugin = "fh1";
     }
@@ -319,8 +368,14 @@ class CobaltShiftApp : public rex::ReXApp {
   }
 
   // The image is in memory and no guest code has run: the scene size (#23)
-  // edits its static tiling records here.
-  void OnPostLoadXexImage() override { cobalt::ApplySceneSize(); }
+  // edits its static tiling records here, and guest_native verifies all
+  // replaced guest function code hashes against the loaded XEX.
+  void OnPostLoadXexImage() override {
+    cobalt::ApplySceneSize();
+    if (runtime() && runtime()->memory()) {
+      cobalt::guest_native::CheckAllGuestCode(runtime()->memory()->virtual_membase());
+    }
+  }
 
   // --perf_log_csv=<path> writes one row of the SDK's counters per frame;
   // the SDK leaves opening it to the app.

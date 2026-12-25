@@ -22,6 +22,8 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
+
 REXCVAR_DEFINE_BOOL(cobalt_full_rate_race_intro, true, "Cobalt",
                     "Render the pre-race intro (the flyover before the start) at the race's "
                     "frame rate instead of half of it")
@@ -33,6 +35,9 @@ constexpr uint32_t kRaceIntroMode = 2;
 std::atomic<bool> g_logged{false};
 
 void FullRateIntro(uint32_t object, PPCRegister& r4) {
+  if (object) {
+    cobalt::native_renderer::forzatech_bridge::ObserveRaceSession(object);
+  }
   if (r4.u32 != 2 || !object || !REXCVAR_GET(cobalt_full_rate_race_intro)) return;
   auto* memory = rex::system::kernel_state()->memory();
   const uint32_t mode =

@@ -505,6 +505,31 @@ std::unique_ptr<MenuScreen> SettingsPages::Upscaling() {
 
 std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   std::vector<MenuRow> rows;
+  rows.push_back(Setting("RENDERER",
+                         {{"XENOS (ORIGINAL)", {{"cobalt_native_renderer", "\"xenos\""}}},
+                          {"SHIFT NATIVE", {{"cobalt_native_renderer", "\"native\""}}}}));
+  rows.push_back(Setting("NATIVE QUALITY",
+                         {{"LOW", {{"cobalt_native_renderer_quality", "0"}}},
+                          {"MEDIUM", {{"cobalt_native_renderer_quality", "1"}}},
+                          {"HIGH", {{"cobalt_native_renderer_quality", "2"}}},
+                          {"ULTRA", {{"cobalt_native_renderer_quality", "3"}}},
+                          {"RETAIL PURE", {{"cobalt_native_renderer_quality", "4"}}}}));
+  rows.push_back(Setting("NATIVE MSAA",
+                         {{"OFF", {{"cobalt_native_renderer_msaa", "1"}}},
+                          {"2X", {{"cobalt_native_renderer_msaa", "2"}}},
+                          {"4X", {{"cobalt_native_renderer_msaa", "4"}}}}));
+  rows.push_back(Setting("NATIVE BYPASS STAGE",
+                         {{"STAGE 1 (GPU)", {{"cobalt_native_renderer_bypass_stage", "1"}}},
+                          {"STAGE 2 (CMD BUF)", {{"cobalt_native_renderer_bypass_stage", "2"}}},
+                          {"STAGE 3 (DIRECT)", {{"cobalt_native_renderer_bypass_stage", "3"}}},
+                          {"STAGE 4 (FULL + HUD)", {{"cobalt_native_renderer_bypass_stage", "4"}}}}));
+  rows.push_back(Setting("NATIVE COMPARE",
+                         {{"OFF", {{"cobalt_native_renderer_compare", "0"}}},
+                          {"SPLIT", {{"cobalt_native_renderer_compare", "1"}}},
+                          {"DIFF", {{"cobalt_native_renderer_compare", "2"}}},
+                          {"LOCKSTEP 3D", {{"cobalt_native_renderer_compare", "3"}}},
+                          {"HUD DIFF", {{"cobalt_native_renderer_compare", "4"}}},
+                          {"LOCKSTEP HUD", {{"cobalt_native_renderer_compare", "5"}}}}));
   {
     std::vector<Choice> scales;
     for (int scale = 1; scale <= 4; ++scale) {
@@ -575,6 +600,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
 std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   std::vector<MenuRow> rows;
   rows.push_back(Toggle("MUTE", "audio_mute"));
+  rows.push_back(Toggle("SHIFT NATIVE AUDIO", "cobalt_native_audio"));
   return std::make_unique<MenuScreen>("AUDIO", std::move(rows));
 }
 
