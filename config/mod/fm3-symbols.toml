@@ -1,0 +1,596 @@
+# Verified semantic symbol & struct-offset registry for Forza Motorsport 3
+# Ultimate Collection (USA, Title ID 4D53084D), Disc 1 default.xex v0.0.0.8.
+#
+# Every address, vtable, singleton, and byte offset below was independently
+# verified from .local/generated/default/cobalt_shift_recomp.*.cpp and
+# C:\Users\neri\AppData\Local\PinyonRE\ghidra-fm3\fm3.gpr (Zero Guessing law).
+# Validated automatically by tests/fm3_symbols_tests.cpp via ctest.
+
+executable = "default.xex"
+title_id = "4D53084D"
+version = "0.0.0.8"
+sha256_prefix = "aa15372c"
+
+# ---------------------------------------------------------------------------
+# Verified FM3 UC v0.0.0.8 functions, singletons, and vtable addresses
+# ---------------------------------------------------------------------------
+[symbols]
+
+# Frame / D3D9 / Present / Command Buffer hooks
+"d3d.vdswap_return" = 0x824AF4F8                     # right after FM3's sole VdSwap call (bl at 0x824AF4F4)
+"d3d.ring_space_poll" = 0x824AAA68                   # D3D ring-space wait poll
+"d3d.run_command_buffer" = 0x824BA640                # D3DDevice_RunCommandBuffer (Stage 2 bypass)
+"d3d.set_viewport" = 0x824B4068                      # D3D SetViewport
+"d3d.set_vs_const_f" = 0x824B0140                    # SetVertexShaderConstantF -> device+1920+reg*16
+"d3d.set_ps_const_f" = 0x824B0218                    # SetPixelShaderConstantF -> device+6016+reg*16
+"d3d.draw_vertices" = 0x82A0F5D8                     # Stage 3 void direct draw emitter
+"d3d.draw_indexed_vertices" = 0x82A0F9C8             # Stage 3 void direct draw emitter
+"d3d.draw_up" = 0x82A0FE18                           # Stage 3 void direct draw emitter
+"d3d.rt_table_global" = 0x82C232A8                   # double-buffered 104B frame/backbuffer RT table
+
+# Sim-Step Completion & Coherent Pose Ring (1440 B singleton)
+"pose_ring.singleton" = 0x82C78D50                   # *(u32*)0x82C78D50 = FM3 built-in CoherentPoseRing*
+"pose_ring.alloc" = 0x82823F78                       # allocates 1440B CoherentPoseRing
+"pose_ring.begin_tick" = 0x827FB540                  # starts sim tick: inc seq -> +0, zeroes view/car counts
+"pose_ring.push_car" = 0x827FB618                    # writes car 4x4 to +272+i*64 & slot to +1296+i*4
+"pose_ring.push_view" = 0x827FC350                   # writes 128B view_desc to +16+v*128 (calls sub_827FB590)
+"pose_ring.copy_view_desc" = 0x827FB590              # copies 128B view_desc (mat+16, fov_deg+80, aspect+84, zn+88, zf+92)
+"pose_ring.commit_sim_step" = 0x828035F8             # EXACT SIM-STEP COMPLETION HOOK (called only by 821F51C8 & 8226E050)
+"pose_ring.consume_render" = 0x82801310              # render-thread pop from depth-10 ring (+1400)
+"pose_ring.render_sync" = 0x82838AB8                 # render-thread pose consumption entry
+"sim.race_tick_active" = 0x821F51C8                  # active race main sim tick
+"sim.race_tick_prerace" = 0x8226E050                 # pre-race / replay / paused sim tick
+
+# Camera & Presentation
+"camera.race_handoff" = 0x821E9B50                   # race camera handoff -> populates view_desc & calls push_view
+"camera.set_view_matrix" = 0x8221E788                # CPresentationCamera::SetViewMatrix (virtual)
+"camera.build_projection" = 0x821E3C50               # CPresentationCamera LH perspective builder
+"camera.look_to_lh" = 0x821E1428                     # XMMatrixLookToLH
+"camera.pres_vtable" = 0x821027C4                    # CPresentationCamera vtable
+"camera.rear_view_vtable" = 0x82002284               # CCamRearView@Camera (gameplay look-behind, NOT RTT mirror)
+
+# Vehicles: CCar, ICarDynamics, CCarPresentation, CCarModel, Liveries & Damage
+"car.vtable" = 0x82006A70                            # CCar vtable
+"car.ctor" = 0x8223D7F0                              # CCar ctor
+"car.dtor" = 0x8223D2F0                              # CCar dtor
+"car.load_carbin_path" = 0x82237E00                  # reads std::string media_name at CCar+11892
+"car.sync_to_presentation" = 0x821F93D8              # pushes physics & dirt to CCarPresentation/CoherentPoseRing
+"car.update_transform" = 0x82237608                  # race car transform sync
+"car.dynamics_vtable" = 0x820A2F5C                   # ICarDynamics / CCarDynamics vtable (296 slots)
+"car.dynamics_get_origin_matrix" = 0x82741F78        # ICarDynamics[147]: CG + R * local_origin_offset (dyn-2064)
+"car.dynamics_get_origin_inner" = 0x822068B8         # inner CG + R * local_origin_offset builder (r3=CPhysicsBody)
+"math.transform_point_add" = 0x82202020              # out = pos_CG + RotateVec3Rows(R, local_offset)
+"math.rotate_vec3_rows" = 0x82202078                 # out = v.x*rx + v.y*ry + v.z*rz
+"car.dynamics_get_rpm" = 0x822117E8                  # reads omega_rads at dyn+324
+"car.presentation_vtable" = 0x82074B44               # CCarPresentation@Presentation_Unified vtable
+"car.presentation_deferred_vtable" = 0x82100D9C      # CCarPresentationDeferred vtable
+"car.presentation_ctor" = 0x825950F8                 # CCarPresentation ctor (sets diag(1,1,-1,1) at +4368)
+"car.presentation_set_transform" = 0x821E0988        # ICarPresentation::SetTransform (writes pres+80 & carModel+976)
+"car.presentation_set_material" = 0x82596280         # writes CCarMaterial[0..13] at pres+2416+slot*144
+"car.presentation_set_mirror_tex" = 0x825910F0       # ICarPresentation::SetMirrorTexture (vt+204 -> carModel+15424)
+"car.presentation_set_gauge_tex" = 0x82592530        # ICarPresentation::SetDigitalGaugeTexture (vt+208 -> pres+4564)
+"car.presentation_detach_part" = 0x82595730          # vt+52 -> sub_8281D7A8 (detach bumpers/wings/etc.)
+"car.presentation_deform_mesh" = 0x8258DC88          # vt+88 -> sub_8281C3C8 (mesh deformation)
+"car.presentation_shatter_glass" = 0x82594AE0        # vt+96 -> sub_8258ED00 (glass shatter)
+"car.model_vtable" = 0x82001E1C                      # CCarModel vtable (at pres+4872)
+"car.model_draw" = 0x8280BAF0                        # CCarModel::Draw (attached chassis at carModel+976, detached at part+176)
+"car.model_bind_samplers" = 0x8280E148               # binds mirrorSampler (carModel+15424) & digitalGaugeSampler (+15460)
+"car.model_resolve_fxl_params" = 0x8282F720          # resolves "mirrorSampler" (+200) & "digitalGaugeSampler" (+204)
+"car.showroom_position" = 0x8230E880                 # showroom CarPositioning ground-resting transform builder
+"livery.car_livery_res_vtable" = 0x820A437C          # CCarLiveryResource vtable
+"livery.car_livery_vtable" = 0x820A4280              # CCarLivery vtable
+"livery.vtable" = 0x820A4AA8                         # CLivery vtable
+"livery.color_vtable" = 0x820A4768                   # CLiveryColor vtable
+
+# Main-View Lighting, Shadows & Post-FX (AUTH_LIGHTING)
+"lighting.track_pres_vtable" = 0x8216997C            # CTrackPresentation@Presentation_Unified vtable
+"lighting.track_get_struct" = 0x82AEF3A0             # slot 11 (+44) returns embedded lighting struct L = track+16
+"lighting.track_xml_serialize" = 0x8283CE78          # XML serializer confirming exact L field names
+"lighting.track_load_sh" = 0x828418C0                # loads Media/tracks/%s/Ribbon_%02d/track.sh into track+1248
+"lighting.track_sh_read_grid" = 0x8283BA20           # deserializes track.sh header (+88 probes, +92 bands, +96, +108 Entry80B vec)
+"lighting.track_sh_read_vec" = 0x8283B8C8            # reads Entry80B vector into track+1356 via sub_8283AEA8 / sub_8283AD40
+"lighting.track_sh_read_probe" = 0x8283AD40          # reads 16B header + 3*num_bands f32 BE L0+L1 SH coeffs at entry+32
+"lighting.track_load_cubemap" = 0x82846B18           # loads Media/tracks/%s/staticCarCubemap.xpr
+"lighting.copy_to_pres" = 0x82833BD8                 # copies L -> CPresentation+4976..+5148
+"lighting.sun_color_eval" = 0x827FB3C0               # evaluates sun/dir light color -> CPresentation+4960
+"lighting.shadow_gen_singleton" = 0x82C40EEC         # *(u32*)0x82C40EEC = ShadowMapGenerator_Unified* (736B)
+"lighting.shadow_gen_vtable" = 0x820749B4            # ShadowMapGenerator_Unified vtable
+"lighting.shadow_gen_update" = 0x828038F8            # updates ShadowMapGenerator_Unified -> CPresentationView+480..+752
+"lighting.main_const_uploader" = 0x827BA1A8          # uploads c149..c151, c220..c251 (VS+PS)
+"lighting.per_draw_matrices" = 0x827B9DC0            # uploads c128..c139 world/VP matrices
+"lighting.track_render_main" = 0x82AF4AA8            # CTrackPresentation::Render (calls sub_827BA1A8)
+"lighting.track_render_alt" = 0x82AF0448             # secondary track render path (calls sub_827BA1A8)
+"lighting.fog_sky_curve" = 0x82AF77D0                # track->vtable[13] interpolated c241/c242 curve
+"lighting.car_const_upload_a" = 0x82590C78           # car shadow/env constants (VS c15..22, PS c106..112)
+"lighting.car_const_upload_b" = 0x82592670           # car shadow/env constants (VS c48..55, PS c199..205)
+"lighting.post_fx_hdr" = 0x82800750                  # HDR / bloom / tonemap FXL driver
+
+# Track PVS, Visibility, Scene-Walk & Smashables (AUTH_WORLD_OIDS)
+"pvs.update_zones" = 0x82849878                      # CTrackPresentation slot 28 (+112) PVS zone delta update
+"pvs.accum_curr_zones" = 0x8284D2A8                  # accumulates curr_zones(+2760) refcounts into track+1472/+1496
+"pvs.csr_group_count" = 0x8283CCB0                   # returns group item count from track+1824 CSR (csr[g+1]-csr[g])
+"pvs.csr_group_items" = 0x8283CD08                   # returns &csr[csr[g]] u32[] instance IDs (& 0xFFFF)
+"pvs.mark_visible_obj" = 0x82848EA8                  # enqueues delta/pending obj into track+1712 stream-queue dedup bitset & inst+160 |= flags
+"pvs.mark_group_visible" = 0x82848FB0                # iterates CSR group objects (track+1824) and invokes sub_82848EA8
+"pvs.diff_active_zones" = 0x8284D710                 # diffs prev(+2736) vs curr(+2760) active PVS zone lists
+"pvs.render_model_inst_vtable" = 0x820015D0          # CTrackRenderModelInstance_Unified vtable
+"pvs.prerender_prep_done" = 0x82839738               # Phase-1 pre-render PVS/frame-prep completion hook
+"pvs.sort_render_buckets" = 0x8284A370               # Phase-1 track distance/LOD bucket sort right before D3D submit
+"pvs.cull_and_submit" = 0x8284B668                   # CTrackPresentation active-zone direct-IDs (zone+84..88) + secondary range (track+2000) cull
+"pvs.zone_get_direct_id" = 0x8278E440                # reads u16 from CPVSZone+84..+88 and masks & 0x7FFF
+"pvs.view_render" = 0x8283A220                       # CPresentationView::Render
+"cull.car_pass_dispatch" = 0x82838518                # outer car cull dispatcher (CPresentation+68..72 -> view+800)
+"cull.car_cull_inner" = 0x828381F8                   # inner car frustum/LOD cull completion
+"cull.car_mesh_cull" = 0x82836508                    # per-car mesh frustum/LOD cull
+"smash.world_man_vtable" = 0x82013BCC                # CWorldCollObjMan vtable (76B, CRaceSession+132)
+"smash.game_man_vtable" = 0x8200AC14                 # CGameCollObjMan vtable (72B, CRaceSession+136)
+"smash.load_types_xml" = 0x822D5920                  # loads CollObjTypes.xml
+"smash.load_ribbon_xml" = 0x822D5200                 # loads Ribbon_%02d/CollObjs.xml
+"smash.load_ribbon_xml_inner" = 0x822D4C38           # spawns 256B CWorldCollObj entries into CWorldCollObjMan+24
+"smash.world_obj_ctor" = 0x822D32D0                  # CWorldCollObj ctor (vtbl 0x82001260, +240 track_obj_id, +244=0)
+"smash.coll_base_ctor" = 0x82275FD8                  # base coll obj ctor (+4 ICollObj*, +8 render inst)
+"smash.world_obj_vtable" = 0x82001260                # CWorldCollObj vtable (256B)
+"smash.world_obj_on_collision" = 0x822D3328          # calls sub_822736B0 then sets CWorldCollObj+244 disturbed = 1
+"smash.on_collision_thunk" = 0x822736B0              # r3+=32 tail-call to sub_8224CCC0
+"smash.coll_obj_vtable" = 0x820A3A0C                 # CCollObj CRigidBody vtable (at icoll - 2400)
+"smash.icoll_obj_vtable" = 0x820A396C                # ICollObj vtable (at CCollObj + 2400)
+"smash.coll_obj_is_sleeping" = 0x827508D0            # reads *(u8*)(icoll + 4)
+
+# Scoring, Race Rules, Pit & Driving Line (AUTH_HUD)
+"scoring.manager_singleton" = 0x82C21100             # *(u32*)0x82C21100 = CScoringManager* (296B)
+"scoring.race_manager_singleton" = 0x82C2111C        # *(u32*)0x82C2111C = CRaceManager* -> +4 CGameMode* (0x8200AC48) -> +8 IEndCondition*
+"scoring.race_mgr_get_session" = 0x822110A0          # CRaceManager -> *(+4) CGameMode* -> sub_82456A08 (+4) CRaceSession*
+"scoring.game_mode_ctor" = 0x82278360                # CGameMode ctor (80B, vtbl 0x8200AC48, +4 session, +8 IEndCondition*)
+"scoring.game_mode_vtable" = 0x8200AC48              # CGameMode vtable (80B)
+"scoring.game_mode_set_end_cond" = 0x82276230        # stores IEndCondition* at CGameMode + 8 (via sub_822760B0)
+"scoring.num_laps_ctor" = 0x822E5028                 # CNumLapsEndCondition ctor (vtbl 0x82016994, +4 total_laps, +8 is_p2p)
+"scoring.num_laps_get_current_text" = 0x822E51E0     # CNumLapsEndCondition::GetCurrentText (floor(continuous_lap)+1 -> 0/3 pre-S/F)
+"scoring.end_cond_num_laps_vtable" = 0x82016994      # CNumLapsEndCondition vtable (+4 total_laps, +8 is_p2p)
+"scoring.end_cond_unending_vtable" = 0x82001554      # unending mode end condition vtable
+"scoring.end_cond_elim_vtable" = 0x82016944          # elimination mode end condition vtable
+"scoring.end_cond_time_vtable" = 0x820169EC          # timed race end condition vtable
+"scoring.metric_time_vtable" = 0x82001194            # TimeBased IScoringMetric / CCarScore vtable (152B)
+"scoring.metric_clean_vtable" = 0x82003574           # KeepItClean IScoringMetric vtable (184B)
+"scoring.metric_drift_vtable" = 0x82017A70           # Drift IScoringMetric vtable (216B)
+"scoring.metric_distance_vtable" = 0x82017A34        # Distance IScoringMetric vtable (160B)
+"scoring.metric_bucket_vtable" = 0x82017C8C          # TimeSpentInBucket IScoringMetric vtable (160B)
+"scoring.find_for_car" = 0x822FE318                  # CScoringManager::FindForCar (matches *(sc+16) == car_ptr)
+"scoring.is_current_lap_clean" = 0x82302B08          # clean iff CCar+14066==0 && +14069==0 && +14070==0
+"raceline.render_data_singleton" = 0x82C23284        # *(u32*)0x82C23284 = CRaceLineRenderData* (+0 CAILine*)
+"raceline.active_singleton" = 0x82C23288             # *(u32*)0x82C23288 = active CPresentationRaceLine*
+"raceline.vtable" = 0x8200A7E4                       # CPresentationRaceLine vtable (40B)
+"raceline.update_frame" = 0x8221AFA0                 # per-frame driving line update entry
+"raceline.update_params" = 0x821E2210                # writes speed/lat/wp_frac/wp_idx/mode into CPresentationRaceLine
+"raceline.render_ribbon" = 0x822A2E20                # streams 54 segments (162 verts, 16B {x,y,z,ARGB}; hover=0.05m 0x82000D1C, hw=0.6m 0x820061D4)
+
+# Grandstand Crowds, Trackside Animated Models, Particles & Skidmarks (Slice C5)
+"pres.ctor" = 0x82804AA0                             # CPresentation ctor (+52 track, +80 crowd, +108 anims vec, +132 particles)
+"crowd.vtable" = 0x82104D50                          # CCrowdPresentation@Presentation_R1 vtable (CPresentation + 80)
+"crowd.render" = 0x828878C0                          # CCrowdPresentation::Render (vtbl+32, skipped for shadow/mirror view+444==1||2)
+"crowd.init_from_file" = 0x82888B60                  # populates 52B clusters (+548) and 16B spectators (+596) from *.crowd
+"crowd.build_instances" = 0x82888F30                 # unpacks spectator b0&0xF class, b1 seed, b2 shade, f16 dx/dy/dz/yaw
+"crowd.cull_clusters" = 0x82881518                   # per-frame cluster visibility flag (+40) update
+"crowd.update_anim" = 0x82881880                     # crowd animation tick (+316) & excitement (+308) update
+"crowd.unpack_pos_f16" = 0x82AFC178                  # IEEE-754 f16 dx/dy/dz unpack (vupkd3d128 v,v,20) + cluster center
+"crowd.unpack_yaw_f16" = 0x82AFC230                  # IEEE-754 f16 yaw_rad unpack -> {cos(yaw), 0, -sin(yaw)}
+"anim_model.vtable" = 0x821697D4                     # CAnimatedModelPresentation@Presentation_Unified derived vtable (sub_82AEF130)
+"anim_model.base_vtable" = 0x8216990C                # CAnimatedModelPresentation@Presentation_Unified base vtable (sub_82AF16C0)
+"anim_model.ctor" = 0x82AF16C0                       # initializes vtbl, controller (+32 via sub_82819160), 4x4 world matrix (+240)
+"anim_model.render" = 0x82AF15A8                     # CAnimatedModelPresentation::Render (vtbl+52)
+"anim_model.ctrl_ctor" = 0x82819160                  # embedded controller at +32 (+68 TResourceHandle, +96 CResource*, +176 visible=1)
+"anim_model.ctrl_render" = 0x82851820                # locks controller+68 TResourceHandle and renders active submeshes via sub_828517A0
+"particle.r1_vtable" = 0x8200170C                    # CParticlePresentation@Presentation_R1 live derived vtable (sub_82877AB0)
+"particle.r1_base_vtable" = 0x821058AC               # CParticlePresentation@Presentation_R1 base vtable (sub_8288A1D8)
+"particle.r1_ctor" = 0x8288A1D8                      # Presentation_R1 CParticlePresentation base ctor (+372 Glass, +476 Smoke, +596 Sparks)
+"particle.r1_derived_ctor" = 0x82877AB0              # Presentation_R1 CParticlePresentation derived ctor (writes 0x8200170C)
+"particle.pres_vtable" = 0x8216983C                  # CParticlePresentation@Presentation_Unified derived vtable (sub_82AEF310)
+"particle.pres_base_vtable" = 0x82169A7C             # CParticlePresentation@Presentation_Unified base vtable (sub_82AF99B0)
+"particle.render_dispatch" = 0x828339F0              # invokes CParticlePresentation vtbl+32 / vtbl+36 for main/mirror views
+"particle.pres_ctor" = 0x82AF9938                    # constructs Glass (+372), Smoke (+476), and Sparks (+596) particle systems
+"particle.glass_vtable" = 0x82107588                 # CParticleSystem_Glass vtable (stride 176B, +4 array, +32 live_count)
+"particle.smoke_vtable" = 0x821075AC                 # CParticleSystem_Smoke vtable (stride 96B, +4 array, +32 live_count, +48 config_idx)
+"particle.sparks_vtable" = 0x821075D0                # CParticleSystem_Sparks vtable (stride 96B, +4 array, +32 live_count)
+"particle.glass_update" = 0x828AD4D0                 # updates CParticleSystem_Glass live array (+0 pos, +16 vel, +32 age, +36 life)
+"particle.smoke_update" = 0x828AD8D8                 # updates CParticleSystem_Smoke (+40 diameter, +48 config_idx, +60 rot_rad, +64 car_vel)
+"particle.sparks_update" = 0x828ADBB0                # updates CParticleSystem_Sparks (+0 pos, +16 vel, +32 age, +36 life, +64 prev_pos)
+"particle.sys_new_ctor" = 0x8288A140                 # constructs embedded CParticleSystemNew at CParticlePresentation+16 (no vtable at +0)
+"particle.sys_new_render" = 0x827DE058               # CParticleSystemNew::Render (iterates RB-tree +24, calls renderer->Render)
+"particle.sys_new_load_track" = 0x827E1C78           # loads Media/Effects/DefaultTrack.xml into CParticleSystemNew RB-tree
+"particle.sys_new_emit_update" = 0x827DFE70          # CParticleEmitter particle spawn & 80B SParticleNew fp16 packing
+"particle.sys_new_emit_burst" = 0x827E0C30           # CParticleEmitter burst trigger (called by CCarPresentation tire/sparks/smoke)
+"particle.sys_new_emit_glass" = 0x827E0F88           # CParticleEmitter glass shard emitter (called by sub_8258ED00)
+"particle.std_renderer_vtable" = 0x820FBCD8          # CStandardParticleRenderer vtable (BillboardedQuad / Quad)
+"particle.std_renderer_render" = 0x827E3EB0          # CStandardParticleRenderer::Render (80B SParticleNew, half-extent size, voxel cull)
+"particle.line_renderer_vtable" = 0x820FBA44         # CLineParticleRenderer vtable (velocity-stretched Sparks1 lines)
+"particle.line_renderer_render" = 0x827E2988         # CLineParticleRenderer::Render (D3DPT_LINELIST, +32 fp16 vel, MaxLength)
+"particle.modeled_renderer_vtable" = 0x820FBA64      # CModeledParticleRenderer vtable (slot 3 Render = nullsub 0x8226A8E8)
+"particle.rbtree_next" = 0x822BF6F8                  # Dinkumware RB-tree iterator++ (+0 left, +4 parent, +8 right, +45 _Isnil)
+"particle.voxel_cull_global" = 0x82C88CB8            # global particle overdraw voxel cull config (+4 u8 enabled flag)
+"particle.game_config_init" = 0x8225E900             # sets *(u8*)(GameConfig+2535)=1 -> CPresentation+5712=1 (use_new_particles)
+"particle.r1_render" = 0x82889E98                    # CParticlePresentation@Presentation_R1::Render (switches on +368)
+"particle.unified_render" = 0x82AF9848               # CParticlePresentation@Presentation_Unified::Render (unconditionally +16)
+"skidmarks.global" = 0x82C23910                      # static CSkidMarks singleton (+3992 VB 9000*28B, +4008 IB 16000*u16)
+"skidmarks.add_quad" = 0x82218A88                    # writes 28B skidmark vertices {pos[3], u, v, extra, D3DCOLOR argb}
+"skidmarks.clear" = 0x82218840                       # resets CSkidMarks used_quads/ib_read/ib_write ring counters
+"skidmarks.render" = 0x822C1E28                      # renders D3DPT_QUADLIST ring spans [ib_read..ib_write) with wrap at 16000
+
+# Cockpit CDigitalGauge (submat == 16u) & Rearview Mirror
+"gauge.setup_car_dash" = 0x82238D90                  # loads Dash_*.bgf, creates 512x288 DigitalGaugeTexture, wires UI4 + sampler
+"tex.create_render_tex" = 0x827862E8                 # creates 512x288 D3DFMT_A8R8G8B8 DigitalGaugeTexture resolve target
+"tex.bind_sampler_handle" = 0x827854B8               # binds 32B CTextureHandle (+28 CTextureResource* -> +184 CTexture* -> +4 D3D9Tex)
+"tex.lock_resource_handle" = 0x82249918              # locks TResourceHandle<CTextureResource> and calls sub_82249590
+"tex.acquire_ctexture" = 0x82249590                  # extracts CTexture* at *(CTextureResource + 184) into handle lock
+"gauge.digital_vtable" = 0x820217E4                  # CDigitalGauge@ForzaUI vtable (772B, CCar+14476)
+"gauge.analog_vtable" = 0x8202F0BC                   # CAnalogGauge vtable (child UI4 control)
+"gauge.cockpit_light_vtable" = 0x8202FE54            # CCockpitLight vtable (child UI4 control, state +60)
+"ui.ui4_singleton" = 0x82C76C1C                      # *(u32*)0x82C76C1C = CUserInterface4* (+124 gauge resolve target)
+"ui.ui4_register_gauge_rt" = 0x82702580              # slot 39 (+156): stores DigitalGaugeTexture handle at UI4+124
+"ui.ui4_update" = 0x82703C18                         # UI4 update entry
+"ui.ui4_custom_render" = 0x8242A2C0                  # UI4 custom renderer
+"mirror.init_rt" = 0x827FC5E0                        # creates 384x128 mirror RT + camera (fovY=15 deg, aspect=4.5, zn=0.2, zf=5000)
+"mirror.update_camera" = 0x827FC7B8                  # updates mirror view: eye = pos + (0,1,0) - 0.75*fwd, look=-fwd
+"mirror.build_view_matrix" = 0x827FBD50              # builds mirror LH view matrix from car 4x4 (called by sub_827FC7B8)
+"mirror.render_pass" = 0x827FDB88                    # renders mirror pass (view+444=2) and resolves to CPresentation+5372
+"mirror.renderer_vtable" = 0x8209E524                # CMirrorRenderer vtable (technique "RenderMirror")
+"mirror.ui_renderer_vtable" = 0x82017F28             # CUIMirrorRenderer vtable
+
+# Audio Engine & FMOD Ex 4.24 Selective Isolation
+"audio.manager_deferred_singleton" = 0x82C21AB0      # *(u32*)0x82C21AB0 = CAudioManagerDeferred* -> *(+12) CAudioManager*
+"audio.engine_singleton" = 0x82C78CDC                # *(u32*)0x82C78CDC = CAudioEngine* (1552B, vtbl 0x820FC804)
+"audio.thread_link_singleton" = 0x82C78CE0           # *(u32*)0x82C78CE0 = CAudioThreadLink*
+"audio.engine_vtable" = 0x820FC804                   # CAudioEngine vtable (166 slots)
+"audio.manager_vtable" = 0x8200533C                  # CAudioManager vtable (156B)
+"audio.music_vtable" = 0x820FD10C                    # CMusic vtable (*(CAudioManager+8))
+"audio.fmod_xaudio_submit" = 0x821E5FA8              # FMOD Ex XAudio1 6ch submitter (src/guest_native/fmod_output.cpp)
+"audio.load_config_xml" = 0x827EC840                 # loads AudioEngineConfig.xml into CAudioEngine+1024..+1084
+"audio.ui_emitter_volume" = 0x827F4090               # proves UI/3-2-1 uses ONLY MenuSoundFX(+996) * gameUI(+1084)/menuUI(+1080)
+"audio.rewind_volume" = 0x828BA130                   # proves Rewind SFX uses MenuSoundFX(+996) * gameUI(+1084)/menuUI(+1080)
+"audio.mgr_pause_game_sounds" = 0x8222E470           # CAudioManager::PauseGameSounds (vtbl slot 10 -> CAudioEngine slot 4 sub_827E7790)
+"audio.engine_pause_game" = 0x827E7790               # CAudioEngine slot 4 -> EventSystem::getCategory("Game")->getChannelGroup()->setPaused
+"audio.engine_update" = 0x827E9500                   # CAudioEngine slot 0 -> FMOD::EventSystem::update() (pumped by CAudioManagerDeferred::Update)
+"audio.engine_ctor" = 0x827EDA80                     # CAudioEngine ctor (initializes +1424/+1428/+1432=1.0f, +1436=0.0f, +1440/+1441=0)
+"audio.engine_update_duck" = 0x827E7370              # CAudioEngine duck/fade lerp (+1424 -> +1428 over +1436s into +1432, called by sub_827E9500)
+"audio.engine_set_duck" = 0x827E8A00                 # CAudioEngine slot +628: sets *(f32*)(ae+1432) directly (restored to 1.0f in sub_82230B58)
+"audio.engine_start_duck" = 0x827E8A08               # CAudioEngine timed duck fade (+1436=dur, +1424=start, +1428=target, resets timer +1336)
+"audio.music_set_duck" = 0x827EE538                  # CMusic::SetDuckGain (sets *(f32*)(music+948), multiplied into layers 1 & 2 in sub_827F0250)
+"audio.music_update" = 0x827F0250                    # CMusic::Update (multiplies in-race music layers 1 & 2 by *(f32*)(music+948))
+"hud.c321_singleton" = 0x82C37534                    # *(u32*) = C321Component* (live 3-2-1 / GO! countdown)
+"hud.c321_vtable" = 0x820017C4                       # C321Component vtable
+"hud.c321_ctor" = 0x822E5E98                         # C321Component constructor (stores singleton at 0x82C37534)
+"hud.c321_get_remaining" = 0x822E5AE8                # C321Component::GetRemainingTime (duration - elapsed clamped to [0, duration])
+"hud.c321_get_start_type" = 0x82329358               # C321Component::GetStartType (returns *(u8*)(c321 + 4))
+"hud.c321_update" = 0x822E6AD0                       # C321Component per-frame countdown tick
+"hud.c321_state_change" = 0x822E6680                 # C321Component state change (sets +25 active, +26 finished / GO!)
+"hud.chud_is_countdown" = 0x82364B38                 # CHud::IsCountdownActive (checks *(0x82C37534)->GetRemainingTime() > 0)
+"hud.chud_update_321" = 0x82364C98                   # CHud::UpdateCountdown (triggers 3/2/1 at remaining <= 3.0/2.0/1.0)
+
+# ---------------------------------------------------------------------------
+# Verified FM3 UC v0.0.0.8 struct byte offsets
+# ---------------------------------------------------------------------------
+[offsets]
+
+# CRaceSession
+"race_session.cars_begin" = 116                      # std::vector<CCar*> begin
+"race_session.cars_end" = 120                        # std::vector<CCar*> end
+"race_session.game_mode_obj" = 128                   # TSharedPtr<CGameMode> (sub_8226E498; +8 = IEndCondition*)
+"race_session.world_coll_obj_man" = 132              # CWorldCollObjMan* (0x84)
+"race_session.game_coll_obj_man" = 136               # CGameCollObjMan* (0x88)
+"race_session.player_views" = 196                    # CPlayerView[player_idx] (stride 72; +48 CCar*, +52 CPresentationRaceLine*)
+"race_session.player_view_stride" = 72
+"race_session.player_view_ptr" = 200                 # primary player view pointer
+"race_session.game_mode" = 360                       # u32: 0=active race, 2=pre-race intro, 4=replay
+"race_session.paused_or_photo" = 364                 # u8
+
+# CCar
+"car.dynamics" = 11152                               # 0x2B90 ICarDynamics* (= CPhysicsBody + 2400)
+"car.presentation" = 11156                           # 0x2B94 ICarPresentation*
+"car.audio" = 11160                                  # 0x2B98 ICarAudio*
+"car.driver" = 11172                                 # IDriver*
+"car.driver_type" = 11176                            # u32 (0/1 = human)
+"car.track_progress" = 11192                         # 0x2BB8 CTrackProgress*
+"car.pit_state" = 11196                              # 0x2BBC CPitState* (*(u32*)(pit+0) != 0 => pitting)
+"car.id" = 11264                                     # 0x2C00 i32 Data_Car.Id
+"car.is_player_or_focus" = 11856                     # 0x2E50 u8
+"car.race_slot_index" = 11860                        # 0x2E54 i32 (0..7)
+"car.media_name_orig" = 11864                        # 0x2E58 28B MSVC std::string
+"car.media_name" = 11892                             # 0x2E74 28B MSVC std::string (retires 11160..12500 scan)
+"car.is_null_car" = 12004                            # u8 ("NUL_Car_00")
+"car.dash_bgf_handle" = 13888                        # 0x3640 digital gauge .bgf resource handle
+"car.digital_gauge_tex" = 13964                      # 0x368C 32B CTextureHandle (512x288 A8R8G8B8)
+"car.has_finished_race" = 14016                      # u8
+"car.offtrack_flag" = 14064                          # u8 active off-track flag
+"car.lap_dirty_a" = 14066                            # u8 lap-dirty flag A
+"car.rewind_flag" = 14067                            # u8 active rewind flag
+"car.lap_dirty_b" = 14069                            # u8 lap-dirty flag B
+"car.lap_dirty_c" = 14070                            # u8 lap-dirty flag C
+"car.tyre_thermal_thresholds" = 14076                # 4x f32 HUD tyre heat thresholds
+"car.body_dirt" = 14336                              # 0x3800 f32
+"car.digital_gauge_ctrl" = 14476                     # 0x388C CDigitalGauge*
+
+# ICarDynamics (relative to dyn = *(CCar + 11152); CPhysicsBody = dyn - 2400)
+"dynamics.physics_body_delta" = -2400                # CPhysicsBody = dyn - 2400
+"dynamics.pos_cg" = -2384                            # float4 CG world position
+"dynamics.basis_rx" = -2368                          # float4 right row
+"dynamics.basis_ry" = -2352                          # float4 up row
+"dynamics.basis_rz" = -2336                          # float4 forward row
+"dynamics.linear_vel" = -2320                        # float4 world velocity m/s
+"dynamics.angular_vel" = -2304                       # float4 angular velocity rad/s
+"dynamics.mass_kg" = -2176                           # f32 chassis mass
+"dynamics.local_origin_offset" = -2064               # float4 CG -> .carbin model origin (CPhysicsBody + 336)
+"dynamics.engine_omega_rads" = 324                   # f32 rad/s (rpm = * 9.5492966)
+"dynamics.engine_damage" = 332                       # f32 [0..1]
+"dynamics.turbo_sc_norm_rpm" = 360                   # f32
+"dynamics.manifold_abs_psi" = 364                    # f32 (boost_psi = val - 14.7)
+"dynamics.bov_flag" = 368                            # u32
+"dynamics.current_fuel" = 376                        # 0x178 f32
+"dynamics.engine_load" = 396                         # f32 [-1..1]
+"dynamics.sc_or_trans_load" = 408                    # f32
+"dynamics.rev_limiter" = 428                         # u32 (==1)
+"dynamics.max_rads" = 448                            # f32
+"dynamics.redline_rads" = 452                        # f32
+"dynamics.idle_rads" = 1680                          # f32
+"dynamics.aspiration_type" = 1808                    # u32
+"dynamics.max_manifold_abs_psi" = 1836               # f32
+"dynamics.has_turbo" = 1856                          # u32
+"dynamics.has_supercharger" = 1860                   # u32
+"dynamics.max_fuel" = 1912                           # 0x778 f32
+"dynamics.gearbox_load" = 1916                       # f32
+"dynamics.gear" = 1936                               # u8 (0=R, 1..N=fwd)
+"dynamics.target_gear" = 1937                        # u8
+"dynamics.driveshaft_rads" = 1940                    # f32
+"dynamics.trans_type" = 1956                         # u32 (2=manual)
+"dynamics.gear_ratios" = 1968                        # gear_ratio[g] at +1968 + g*12
+"dynamics.clutch_slip_dmg" = 2192                    # 0x890 f32
+"dynamics.assist_tcs_active" = 2668                  # assist indicator
+"dynamics.assist_stm_active" = 2680                  # assist indicator
+"dynamics.assist_abs_flag_a" = 2684                  # ABS indicator A (&& +2948)
+"dynamics.is_clutch_depressed" = 2720                # u8
+"dynamics.speed_mps" = 2792                          # f32
+"dynamics.assist_abs_flag_b" = 2948                  # ABS indicator B
+"dynamics.trans_damage" = 3036                       # 0xBDC f32
+"dynamics.controls" = 3408                           # SCarControls: +0 gas, +4 brake, +8 steer, +12 clutch, +16 handbrake, +28 shift_state
+"dynamics.wheels" = 3440                             # 4 wheels: w=0 FL, 1 FR, 2 RL, 3 RR
+"dynamics.wheel_stride" = 1040
+
+# Wheel block (relative to wa = dyn + 3440 + w * 1040)
+"wheel.susp_travel" = 0                              # f32
+"wheel.susp_vel" = 4                                 # f32
+"wheel.spin_rad" = 8                                 # f32
+"wheel.omega_rads" = 12                              # f32
+"wheel.steer_rad" = 44                               # f32
+"wheel.temp_delta_inner" = 52                        # f32 (T = core + delta)
+"wheel.temp_delta_mid" = 56                          # f32
+"wheel.temp_delta_outer" = 60                        # f32
+"wheel.temp_core" = 64                               # f32 carcass core temp
+"wheel.brake_temp" = 68                              # f32
+"wheel.tyre_wear" = 72                               # f32 [0..1]
+"wheel.hub_world_pos" = 192                          # float4 world hub pos (contact = hub - (0, r, 0))
+"wheel.hub_basis" = 256                              # 3x float4 unspun hub basis
+"wheel.surface_type_id" = 305                        # u8 inside SSurfaceHit at +304 (valid iff contact != 0)
+"wheel.brake_damage" = 432                           # f32 [0..1]
+"wheel.susp_damage" = 440                            # f32 [0..1]
+"wheel.slip_ratio" = 512                             # f32 smoothed normalized longitudinal slip
+"wheel.slip_angle" = 536                             # f32 smoothed normalized lateral slip
+"wheel.combined_slip" = 624                          # f32 smoothed combined slip
+"wheel.load_fz_a" = 692                              # f32 (Fz_N = max(0, +692 + +716))
+"wheel.load_fz_b" = 716                              # f32
+"wheel.bottom_out_excess" = 740                      # f32 (susp_travel - max_travel)
+"wheel.contact" = 812                                # u8 (0=airborne, nonzero=grounded)
+"wheel.radius" = 832                                 # f32
+"wheel.max_susp_travel" = 884                        # f32
+
+# CCarPresentation & CCarModel
+"car_pres.prev_matrix" = 16                          # float[16]
+"car_pres.curr_matrix" = 80                          # float[16] (M_4368 * M_input; row 2 Z-flipped)
+"car_pres.wheel_matrices" = 144                      # 4x float[16]
+"car_pres.livery_res_handle" = 2344                  # TResourceHandle<CCarLiveryResource> (+28 = +2372 ptr)
+"car_pres.materials" = 2416                          # CCarMaterial[0..13] (stride 144)
+"car_pres.material_stride" = 144
+"car_pres.z_flip_matrix" = 4368                      # diag(1, 1, -1, 1)
+"car_pres.digital_gauge_tex" = 4564                  # 0x11D4 CTextureHandle
+"car_pres.car_model" = 4872                          # CCarModel*
+"car_model.curr_matrix" = 976                        # float[16]
+"car_model.has_body_livery" = 1040                   # u8
+"car_model.has_alt_livery" = 1041                    # u8
+"car_model.body_livery_handle0" = 1044               # 32B TResourceHandle<CTextureResource> (+28 ptr -> +184 base -> +4 D3D9Tex)
+"car_model.has_alpha_livery" = 1176                  # u8
+"car_model.dirt" = 1204                              # 0x4B4 f32
+"car_model.materials" = 3680                         # CCarMaterial[0..13] copy
+"car_model.mirror_tex" = 15424                       # 32B CTextureHandle -> "mirrorSampler"
+"car_model.digital_gauge_tex" = 15460                # 0x3C64 32B CTextureHandle -> "digitalGaugeSampler" (submat == 16u)
+"car_model.submodels_vec" = 33668                    # 0x8384 std::vector<8B{CCarSubModel*, ...}> (+12 begin, +16 end)
+"car_submodel.is_detached" = 28                      # u8
+"car_submodel.is_broken" = 29                        # u8
+"car_submodel.is_glass_broken" = 30                  # u8
+"car_submodel.detached_matrix" = 176                 # float[16]
+"car_submodel.damage" = 256                          # f32
+"tex_handle.resource_ptr" = 28                       # CTextureResource* inside 32B TResourceHandle<CTextureResource>
+"tex_res.state" = 36                                 # u32 (6 = unloaded/invalid)
+"tex_res.ctexture_ptr" = 184                         # CTexture* (FM3=+184 vs FH1=+168, verified sub_82249590)
+"ctexture.d3d9_tex_ptr" = 4                          # IDirect3DTexture9* (verified sub_827854B8)
+"d3d9_tex.fetch_w0" = 28                             # Xenos fetch dword 0 (tiled bit 31, pitch_px bits 22..30 * 32)
+"d3d9_tex.fetch_w2" = 36                             # Xenos fetch dword 2 (base &~0xFFF, endian 6..7, fmt 0..5)
+"d3d9_tex.fetch_w3" = 40                             # Xenos fetch dword 3 (width-1 bits 0..12, height-1 bits 13..25)
+
+# FM3 CoherentPoseRing (*(0x82C78D50))
+"pose_ring.seq" = 0                                  # u32 tick sequence
+"pose_ring.views" = 16                               # 2x 128B view_desc (+16 mat, +80 fov_deg, +84 aspect, +88 zn, +92 zf, +114 valid)
+"pose_ring.view_stride" = 128
+"pose_ring.cars" = 272                               # 16x float[16] un-flipped chassis world matrices
+"pose_ring.car_slots" = 1296                         # 16x u32 race car slot index
+"pose_ring.view_count" = 1360                        # u32 (0..2)
+"pose_ring.car_count" = 1364                         # u32 (0..16)
+"pose_ring.seq_counter" = 1368                       # u32 monotonic sim counter
+"pose_ring.render_queue" = 1400                      # depth-10 render ring
+
+# CTrackPresentation / CPresentation / CPresentationView Lighting & PVS
+"track.lighting" = 16                                # embedded lighting struct L (+80 LightAmbient, +384 DarkColor, +400 LightColor, +472..484 sky/cube)
+"track.sh_grid" = 1248                               # embedded CTrackShGrid loaded by sub_828418C0 -> sub_8283BC00/8283BA20/8283B8C8 (+88 probes<=1, +92 bands<=4, +120/+124 Entry80B vec, +32 12x f32 L0+L1 RGB SH)
+"track.group_refcounts_vec" = 1472                   # std::vector<2B{s8 curr_ref, s8 delta}> (+12/+16 = +1484/+1488)
+"track.cell_refcounts_vec" = 1496                    # std::vector<3B{s8 curr_ref, s8 delta, u8}> (+12/+16 = +1508/+1512)
+"track.sections_vec" = 1520                          # std::vector<CTrackSection*> (+12/+16)
+"track.instances_vec" = 1544                         # std::vector<CTrackRenderModelInstance_Unified*> (+12/+16)
+"track.visible_bitset" = 1712                        # 0x6B0 2x12B per-frame stream-queue dedup bitset (cleared every frame at 0x8284BED4)
+"track.visible_bitset_slot" = 1748                   # 0x6D4 u32 active stream-queue buffer slot (0 or 1)
+"track.pvs_cells_vec" = 1752                         # std::vector<CPVSZone*> (+12/+16 = +1764/+1768; cell+32/+36 groups, +34/+40 direct IDs)
+"track.group_csr_table" = 1824                       # self-indexing u32[] CSR group->instance table (+16/+20 = +1840/+1844)
+"track_inst.flags" = 160                             # 0xA0 u16 on CTrackRenderModelInstance_Unified (bit 0 = stream-queued/visible)
+"track.pvs_manager" = 1888                           # 0x760 embedded CPVSManager (+16/+20 = track+1904/+1908 CPVSZone[] stride 132B; zone+84/+88 u16[] direct IDs & 0x7FFF, sub_8278E440)
+"track.primary_bounds_vec" = 1940                    # std::vector<60B> primary PVS instance bounds (+12/+16 = track+1952/+1956, sub_8284B668)
+"track.secondary_bounds_vec" = 1988                  # std::vector<60B> unconditional secondary/global instances (+12/+16 = track+2000/+2004, sub_8284B668)
+"track.suppress_secondary_flag" = 2305               # u8 == 0 -> sub_8284B668 renders secondary range [base..base+extra-1] unconditionally
+"track.active_pvs_zones_prev" = 2736                 # 0xAB0 6x i32 (-1 terminated)
+"track.active_pvs_zones_curr" = 2760                 # 0xAC8 6x i32 (-1 terminated)
+"track.render_buckets" = 3088                        # 0xC10 sorted [pass][subpass] render bucket matrix
+"pres.sun_color" = 4960                              # float4 -> c251
+"pres.light_ambient" = 4976                          # float4 -> c221
+"pres.dark_color" = 5040                             # float4 -> c247
+"pres.light_color" = 5056                            # float4 -> c248
+"pres.sky_cube_params" = 5088                        # skyGain/skyScale/cubeSkyGain/cubeSkyScale -> c222/c249
+"pres.mirror_resolve_tex" = 5372                     # 0x14FC 384x128 A8R8G8B8 RearViewMirrorTexture
+"pres.mirror_viewport" = 5404                        # 0x151C 384x128 viewport
+"pres.mirror_color_rt" = 5428                        # 0x1534 EDRAM color RT
+"pres.mirror_depth_rt" = 5432                        # 0x1538 EDRAM depth RT
+"pres.mirror_camera" = 5436                          # 0x153C CPresentationCamera (fovY=15 deg, aspect=4.5, zn=0.2, zf=5000)
+"view.pass_id" = 444                                 # u32 (2 = mirror pass, 3 = main)
+"view.raceline_ptr" = 460                            # CPresentationRaceLine*
+"view.shadow_cascade0_lvp" = 480                     # float[16] -> c232..c235
+"view.shadow_cascade1_lvp" = 544                     # float[16] -> c236..c239
+"view.shadow_filter_params" = 608                    # 7x float4 -> c225..c231
+"view.shadow_params" = 720                           # float4 -> c220
+"view.shadow_color" = 736                            # float4 -> c240
+"view.shadow_frustums" = 752                         # 3x float4 -> c149..c151
+"view.car_cull_records" = 800                        # 48B-stride per-car cull state
+
+# Smashables (CWorldCollObjMan / CWorldCollObj / CCollObj)
+"world_coll_man.objs_begin" = 36                     # std::vector<CWorldCollObj*> begin (vec at +24)
+"world_coll_man.objs_end" = 40                       # std::vector<CWorldCollObj*> end
+"world_coll_obj.size" = 256                          # 0x100 sizeof(CWorldCollObj)
+"world_coll_obj.icoll" = 4                           # ICollObj* (= CCollObj + 2400)
+"world_coll_obj.render_inst" = 8                     # CRenderModelInstance*
+"world_coll_obj.track_obj_id" = 240                  # 0xF0 u32
+"world_coll_obj.disturbed" = 244                     # 0xF4 u8 (set 1 in OnCollision)
+"icoll_obj.is_sleeping" = 4                          # u8 (1=sleeping, 0=awake)
+
+# Scoring, CGameMode, CCarScore, CTrackProgress & CPresentationRaceLine
+"race_mgr.game_mode_ptr" = 4                         # CGameMode* on CRaceManager (*(0x82C2111C))
+"game_mode.race_session_ptr" = 4                     # CRaceSession* on CGameMode (vtbl 0x8200AC48)
+"game_mode.end_cond_ptr" = 8                         # IEndCondition* on CGameMode (vtbl 0x8200AC48)
+"end_cond.total_laps" = 4                            # u32 on CNumLapsEndCondition (vtbl 0x82016994)
+"end_cond.is_point_to_point" = 8                     # u8
+"scoring.metrics_begin" = 20                         # 0x14 std::vector<IScoringMetric*> begin (sorted by race position)
+"scoring.metrics_end" = 24                           # 0x18 std::vector<IScoringMetric*> end
+"scoring.has_split_delta" = 188                      # 0xBC u8
+"scoring.split_delta_s" = 192                        # 0xC0 f64
+"scoring.has_ahead_gap" = 232                        # 0xE8 u8
+"scoring.ahead_gap_s" = 240                          # 0xF0 f64
+"scoring.has_behind_gap" = 280                       # 0x118 u8
+"scoring.behind_gap_s" = 288                         # 0x120 f64
+"car_score.car_ptr" = 16                             # 0x10 CCar* back-pointer
+"car_score.race_time_s" = 48                         # 0x30 f64
+"car_score.lap_start_time_s" = 64                    # 0x40 f64 (current_lap = race_time_s - lap_start_time_s)
+"car_score.last_lap_time_s" = 80                     # 0x50 f64
+"car_score.best_lap_time_s" = 88                     # 0x58 f64
+"car_score.last_lap_clean" = 96                      # 0x60 u8
+"car_score.best_lap_clean" = 97                      # 0x61 u8
+"car_score.completed_laps" = 100                     # 0x64 u32
+"car_score.place" = 108                              # 0x6C u8 (1..N)
+"car_score.current_sector" = 112                     # 0x70 u32
+"car_score.finished_or_dnf" = 144                    # 0x90 u8
+"track_progress.wp_idx" = 16                         # i32
+"track_progress.lateral_offset" = 28                 # f32
+"track_progress.wp_frac" = 32                        # f32
+"track_progress.continuous_lap" = 56                 # f64 (current_lap = min(floor(v)+1, total_laps))
+"raceline.braking_lut" = 4                           # u8*
+"raceline.max_speed" = 8                             # f32 m/s
+"raceline.min_speed" = 12                            # f32 m/s
+"raceline.car_speed" = 16                            # f32 m/s
+"raceline.lateral_offset" = 20                       # f32 m
+"raceline.wp_frac" = 24                              # f32
+"raceline.cur_wp_idx" = 28                           # i32
+"raceline.mode" = 32                                 # u32 (0=Off, 1=Full, 2=Braking Only)
+"ailine.num_waypoints" = 8                           # u32 on CAILine (*(0x82C23284)->+0)
+"ailine.x_base" = 52                                 # f32*
+"ailine.z_base" = 76                                 # f32*
+"ailine.y_base" = 100                                # f32*
+"ailine.x_dir" = 124                                 # f32*
+"ailine.z_dir" = 148                                 # f32*
+"ailine.y_dir" = 172                                 # f32*
+"ailine.lat_t" = 292                                 # f32*
+
+# Slice C5: CPresentation, CCrowdPresentation, CAnimatedModelPresentation, CParticlePresentation, CSkidMarks
+"view.pres_ptr" = 4                                  # CPresentation* inside CPresentationView
+"pres.crowd_ptr" = 80                                # CCrowdPresentation* (vtbl 0x82104D50)
+"pres.anim_models_begin" = 120                       # std::vector<CAnimatedModelPresentation*> begin (vec at +108)
+"pres.anim_models_end" = 124                         # std::vector<CAnimatedModelPresentation*> end
+"pres.particle_ptr" = 132                            # CParticlePresentation* (live R1 vtbl 0x8200170C / 0x821058AC)
+"pres.use_new_particles" = 5712                      # u8 copied from GameConfig+2535 (1 in retail FM3 -> CParticleSystemNew)
+"crowd.density_ratio" = 304                          # f32 [0..1]
+"crowd.excitement_ratio" = 308                       # f32
+"crowd.anim_tick" = 316                              # i32
+"crowd.clusters_begin" = 560                         # 52B clusters vector begin (+548+12; +24 center, +44 first, +48 count)
+"crowd.clusters_end" = 564                           # 52B clusters vector end
+"crowd.spectators_begin" = 608                       # 16B spectators vector begin (+596+12; +0 b0, +1 b1, +2 b2, +8..+14 f16)
+"crowd.spectators_end" = 612                         # 16B spectators vector end
+"anim_model.resource_ptr" = 128                      # CResource* (controller+96)
+"anim_model.visible_flag" = 208                      # u8 visible (controller+176)
+"anim_model.world_matrix" = 240                      # float[16] row-major world matrix
+"particle.sys_new" = 16                              # embedded CParticleSystemNew (Dinkumware RB-tree at +0, no vtable)
+"particle.use_new_flag" = 368                        # u8 use_new_particles (copied from CPresentation+5712, 1 in retail FM3)
+"particle.sys_new_tree_head" = 24                    # std::map _Myhead sentinel node (+45 _Isnil == 1)
+"particle.sys_new_tree_size" = 28                    # std::map _Mysize emitter count
+"particle.node_key_str" = 12                         # 28B MSVC SSO std::string XML file stem (e.g. TireSmoke/Dust1/Sparks1)
+"particle.node_emitter_ptr" = 40                     # CParticleEmitter*
+"particle.node_is_nil" = 45                          # u8 _Isnil
+"particle.emitter_renderer_ptr" = 44                 # IParticleRenderer* (0x820FBCD8 Std / 0x820FBA44 Line)
+"particle.emitter_ring_data" = 48                    # SParticleNew* (stride 80B)
+"particle.emitter_ring_head" = 52                    # u32 ring head index
+"particle.emitter_ring_cap" = 56                     # u32 ring capacity
+"particle.emitter_ring_count" = 60                   # u32 active particle count
+"particle.emitter_name_str" = 92                     # 28B MSVC SSO std::string XML file stem
+"particle.new_stride" = 80                           # sizeof(SParticleNew)
+"particle.new_vel_f16" = 32                          # 4x fp16 velocity (m/s)
+"particle.new_life_f16" = 56                         # fp16 total lifetime (s)
+"particle.new_rem_life_f16" = 58                     # fp16 remaining lifetime (s) -> age_sec = life - rem
+"particle.new_size_f16" = 60                         # fp16 half-extent radius (m)
+"particle.new_angle_f16" = 64                        # fp16 2D rotation (rad)
+"particle.new_alive" = 68                            # u8 alive flag
+"particle.new_lod_fade" = 70                         # u8 voxel overdraw cull fade (0 = culled)
+"particle.glass_sys" = 372                           # legacy embedded CParticleSystem_Glass (stride 176B, inactive when +368==1)
+"particle.smoke_sys" = 476                           # legacy embedded CParticleSystem_Smoke (stride 96B, inactive when +368==1)
+"particle.sparks_sys" = 596                          # legacy embedded CParticleSystem_Sparks (stride 96B, inactive when +368==1)
+"particle_sys.array_ptr" = 4                         # live particle array pointer
+"particle_sys.live_count" = 32                       # u32 active particle count
+"skidmarks.vb_ptr" = 3992                            # 9000 * 28B vertices
+"skidmarks.ib_ptr" = 4008                            # 16000 * u16 big-endian indices
+"skidmarks.used_quads" = 68044                       # 0x109CC u32
+"skidmarks.ib_read" = 80300                          # 0x139AC u32
+"skidmarks.ib_write" = 80304                         # 0x139B0 u32
+
+# UI4 & Audio Engine
+"ui4.gauge_resolve_target" = 124                     # 0x7C DigitalGaugeTexture handle
+"audio_engine.fmod_event_sys" = 96                   # 0x60 FMOD::EventSystem*
+"audio_engine.fmod_sys" = 100                        # 0x64 FMOD::System*
+"audio_engine.master_volume" = 212                   # 0xD4 f32
+"audio_engine.user_mixer" = 992                      # 0x3E0 float[8] (+996 MenuSoundFX — KEEP!)
+"audio_engine.category_table" = 1024                 # 0x400 float[12] driving/music categories to zero for selective isolation
+"audio_engine.menu_music" = 1072                     # 0x430 f32 (KEEP untouched)
+"audio_engine.vo" = 1076                             # 0x434 f32 (KEEP untouched for VO/narrator)
+"audio_engine.menu_ui" = 1080                        # 0x438 f32 (KEEP untouched for UI4/Rewind)
+"audio_engine.game_ui" = 1084                        # 0x43C f32 (KEEP untouched for UI4/3-2-1/Rewind)
+"audio_engine.world_fade_start" = 1424               # 0x590 f32 (sub_827E8A08 start gain)
+"audio_engine.world_fade_target" = 1428              # 0x594 f32 (sub_827E8A08 target gain)
+"audio_engine.world_fade_scalar" = 1432              # 0x598 f32 (current duck/fade scalar, multiplied into driving getters sub_827E7B10..B70)
+"audio_engine.world_fade_duration" = 1436            # 0x59C f32 (sub_827E8A08 fade duration seconds)
+"audio_engine.is_in_game" = 1441                     # 0x5A1 u8 (sub_827E7AC0 / sub_827E7AC8)
+"music.playlist_index" = 8                           # i32 (0=UI, 1=RaceL1, 2=RaceL2, 3=UI2)
+"music.master_scale" = 948                           # 0x3B4 f32 (sub_827EE538, applied to layers 1 & 2 in sub_827F0250)
+"music.in_race_flag" = 964                           # 0x3C4 u8
+
+# C321Component (live 3-2-1 / GO! race start countdown — verified sub_822E5E98 / sub_822E5AE8 / sub_82364C98)
+"c321.start_type" = 4                                # u8 (3=standing 3-2-1, 2=rolling countdown)
+"c321.duration_s" = 8                                # f32 (4.0s for standing start)
+"c321.elapsed_s" = 16                                # f64 elapsed countdown seconds
+"c321.frozen_flag" = 24                              # u8 (!=0 holds remaining at duration_s)
+"c321.active_flag" = 25                              # u8 (1 while countdown running)
+"c321.finished_flag" = 26                            # u8 (1 once race starts / GO!)

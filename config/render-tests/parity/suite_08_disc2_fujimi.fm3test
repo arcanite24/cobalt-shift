@@ -1,0 +1,69 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 08 (Round 7): Disc 2 Track Runtime Coverage (Fujimi Kaido via My Cars -> Test Drive -> Environment Select)
+# Verified UI4 menu path on pinned seed `after-first-race`:
+#   - Main Menu -> Down -> CARS -> A -> MY CARS -> A -> Fiesta -> A -> SELECT AN ACTION
+#   - SELECT AN ACTION -> 4x Down -> test drive -> A -> ENVIRONMENT SELECT
+#   - ENVIRONMENT SELECT horizontal carousel (MPSortOrder, D-pad Right 0x0008):
+#       0=Amalfi Coast (Disc 1), 1=Benchmark High Speed Ring (Disc 2),
+#       2=Camino Viejo (Disc 1), 3=Circuit de Catalunya (Disc 1),
+#       4=Fujimi Kaido (Disc 2, 4D53084D0CCF0060)
+
+input 0 0000 0 0 0 0 0 0
+# Dismiss splash -> Press Start -> load profile to Main Menu
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+
+# Main Menu -> CARS (Down + A) -> MY CARS (A) -> Fiesta (A)
+input 900 0002 0 0 0 0 0 0
+input 912 0000 0 0 0 0 0 0
+input 1020 1000 0 0 0 0 0 0
+input 1032 0000 0 0 0 0 0 0
+input 1180 1000 0 0 0 0 0 0
+input 1192 0000 0 0 0 0 0 0
+input 1380 1000 0 0 0 0 0 0
+input 1392 0000 0 0 0 0 0 0
+
+# SELECT AN ACTION: 4x Down -> test drive -> A -> ENVIRONMENT SELECT
+input 1520 0002 0 0 0 0 0 0
+input 1532 0000 0 0 0 0 0 0
+input 1560 0002 0 0 0 0 0 0
+input 1572 0000 0 0 0 0 0 0
+input 1600 0002 0 0 0 0 0 0
+input 1612 0000 0 0 0 0 0 0
+input 1640 0002 0 0 0 0 0 0
+input 1652 0000 0 0 0 0 0 0
+input 1700 1000 0 0 0 0 0 0
+input 1712 0000 0 0 0 0 0 0
+
+# ENVIRONMENT SELECT (horizontal carousel): 4x D-pad Right (0x0008) -> pos 4 = Fujimi Kaido (Disc 2)
+input 1880 0008 0 0 0 0 0 0
+input 1892 0000 0 0 0 0 0 0
+input 1940 0008 0 0 0 0 0 0
+input 1952 0000 0 0 0 0 0 0
+input 2000 0008 0 0 0 0 0 0
+input 2012 0000 0 0 0 0 0 0
+input 2060 0008 0 0 0 0 0 0
+input 2072 0000 0 0 0 0 0 0
+
+# Select Fujimi Kaido -> select default ribbon -> start test drive
+input 2160 1000 0 0 0 0 0 0
+input 2172 0000 0 0 0 0 0 0
+input 2320 1000 0 0 0 0 0 0
+input 2332 0000 0 0 0 0 0 0
+input 2500 1000 0 0 0 0 0 0
+input 2512 0000 0 0 0 0 0 0
+input 2700 1000 0 0 0 0 0 0
+input 2712 0000 0 0 0 0 0 0
+
+wait 2760 5200 freeroam
+capture 2920 01_disc2_fujimi_grid
+# Full throttle mountain run along Fujimi Kaido
+input 2940 0000 0 255 0 0 0 0
+capture 3140 02_disc2_fujimi_drive
+capture 3360 03_disc2_fujimi_corner
+stop 3400

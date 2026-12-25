@@ -35,10 +35,12 @@ class SuiteSpec:
 
 
 DEFAULT_SUITES: tuple[SuiteSpec, ...] = (
-    SuiteSpec("suite_01_race_cameras", "visual_3d", "config/render-tests/parity/suite_01_race_cameras.fm3test", 0.40, 300),
-    SuiteSpec("suite_02_tracks", "visual_3d", "config/render-tests/parity/suite_02_tracks.fm3test", 0.35, 300, ("--cobalt_ai_player=true",)),
-    SuiteSpec("suite_03_showroom", "visual_3d", "config/render-tests/parity/suite_03_showroom.fm3test", 0.25, 240),
-    SuiteSpec("suite_04_hud", "hud", "config/render-tests/parity/suite_04_stage4_hud.fm3test", 1.00, 300),
+    SuiteSpec("suite_01_race_cameras", "visual_3d", "config/render-tests/parity/suite_01_race_cameras.fm3test", 0.25, 300),
+    SuiteSpec("suite_02_tracks", "visual_3d", "config/render-tests/parity/suite_02_tracks.fm3test", 0.25, 300, ("--cobalt_ai_player=true",)),
+    SuiteSpec("suite_03_showroom", "visual_3d", "config/render-tests/parity/suite_03_showroom.fm3test", 0.15, 240),
+    SuiteSpec("suite_04_grid_livery_damage", "visual_3d", "config/render-tests/parity/suite_04_grid_livery_damage.fm3test", 0.20, 300),
+    SuiteSpec("suite_05_stage4_hud", "hud", "config/render-tests/parity/suite_05_stage4_hud.fm3test", 1.00, 300),
+    SuiteSpec("suite_06_audio_fmv", "visual_3d", "config/render-tests/parity/suite_06_audio_fmv.fm3test", 0.15, 300),
 )
 
 

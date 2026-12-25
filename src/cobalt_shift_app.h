@@ -46,8 +46,10 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
 #include "fm3_render_test.h"
 #include "guest_native/guest_native.h"
 #include "native_audio/forzatech_audio_bridge.h"
+#include "native_renderer/forzatech_bridge/fm3_c8_promotion.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/guest_output_renderer.h"
+#include "native_renderer/shader_capture.h"
 #include "config/host_config.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
@@ -79,34 +81,43 @@ class CobaltShiftApp : public rex::ReXApp {
     host_config_ = std::make_unique<cobalt::config::HostConfig>(paths.config_path);
   }
 
+  static std::filesystem::path ResolveDisc2MountPath(const std::filesystem::path& game_root) {
+    std::error_code ec;
+    const std::string content_flag = rex::cvar::GetFlagByName("cobalt_content_root");
+    const std::string disc2_flag = rex::cvar::GetFlagByName("cobalt_disc2_root");
+    const auto candidates =
+        cobalt::native_renderer::forzatech_bridge::fm3_c8_promotion::BuildFm3Disc2Candidates(
+            game_root, content_flag, disc2_flag);
+    if (!candidates.empty() && std::filesystem::is_directory(candidates[0], ec)) {
+      return candidates[0];
+    }
+    if (candidates.size() > 1 && std::filesystem::exists(candidates[1], ec)) {
+      return candidates[1];
+    }
+    return {};
+  }
+
   // F6, and Back+Start on a pad (the SDK's pad_chord_game_menu), as in
   // Pinyon and Lavender Shift.
   void OnPostSetup() override {
     auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
     cobalt::native_renderer::InstallGuestOutputRenderer(graphics);
+    cobalt::native_renderer::InstallShaderCapture(graphics);
+    const std::filesystem::path disc2_mount_path = ResolveDisc2MountPath(game_data_root());
     {
       cobalt::native_renderer::forzatech_bridge::MountConfig mount;
       mount.game_root = game_data_root();
-      const std::string disc2_flag = rex::cvar::GetFlagByName("cobalt_disc2_root");
-      const std::filesystem::path disc2 =
-          disc2_flag.empty() ? game_data_root().parent_path() / "disc2-raw"
-                             : std::filesystem::path(disc2_flag);
-      std::error_code ec;
-      if (std::filesystem::is_directory(disc2, ec)) {
-        mount.dlc_dir = disc2;
+      if (!disc2_mount_path.empty()) {
+        mount.disc2_path = disc2_mount_path;
       }
+      mount.cache_dir = user_data_root() / "cache" / "native_render";
       cobalt::native_renderer::forzatech_bridge::Install(graphics, mount);
     }
     {
       cobalt::native_audio::forzatech_audio_bridge::MountConfig audio_mount;
       audio_mount.game_root = game_data_root();
-      const std::string disc2_flag = rex::cvar::GetFlagByName("cobalt_disc2_root");
-      const std::filesystem::path disc2 =
-          disc2_flag.empty() ? game_data_root().parent_path() / "disc2-raw"
-                             : std::filesystem::path(disc2_flag);
-      std::error_code ec;
-      if (std::filesystem::is_directory(disc2, ec)) {
-        audio_mount.dlc_dir = disc2;
+      if (!disc2_mount_path.empty()) {
+        audio_mount.disc2_path = disc2_mount_path;
       }
       audio_mount.cache_dir = user_data_root() / "cache" / "native_audio";
       audio_mount.input_system =
@@ -114,11 +125,16 @@ class CobaltShiftApp : public rex::ReXApp {
       cobalt::native_audio::forzatech_audio_bridge::Install(audio_mount);
     }
     cobalt::fm3_render_test::Start(graphics, &app_context(), window(), [this] {
+      cobalt::guest_native::FlushAudioDumpWav();
       cobalt::guest_native::RecordSummary();
     });
 
     rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
                           [this] { ToggleSettingsMenu(); });
+    rex::ui::RegisterBind("bind_dual_capture", "F12",
+                          "Capture synchronized Xenos vs Native dual-frame comparison", [this] {
+                            TriggerDualCapture();
+                          });
     // The main menu's PC SETTINGS row (src/menu_hooks.cpp) opens the same
     // menu; it runs on a guest thread, so post it to the UI thread.
     cobalt::menu_hooks::SetSettingsHandler([this] {
@@ -147,7 +163,9 @@ class CobaltShiftApp : public rex::ReXApp {
     cobalt::native_audio::forzatech_audio_bridge::Uninstall();
     auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
     cobalt::native_renderer::forzatech_bridge::Uninstall(graphics);
+    cobalt::native_renderer::UninstallShaderCapture(graphics);
     cobalt::native_renderer::UninstallGuestOutputRenderer(graphics);
+    rex::ui::UnregisterBind("bind_dual_capture");
     rex::ui::UnregisterBind("bind_game_menu");
     cobalt::menu_hooks::SetSettingsHandler(nullptr);
     // Before the presenter and drawer it uses are torn down.
@@ -247,6 +265,38 @@ class CobaltShiftApp : public rex::ReXApp {
       rex::cvar::SetFlagByName("present_render_pass_clear", "false");
     }
 #endif
+#if defined(__ANDROID__)
+    // Wave 5B Android 60 fps hardware defaults: Native ForzaTech Stage 4,
+    // 1080p SGSR 2 @ 75% render scale, Medium quality preset, 60 fps cap.
+    {
+      namespace c8 = cobalt::native_renderer::forzatech_bridge::fm3_c8_promotion;
+      constexpr auto kAndroid = c8::GetFm3PlatformDefaults(true);
+      for (const auto& [name, value] : {
+               std::pair{"cobalt_native_renderer", std::string(kAndroid.native_renderer)},
+               std::pair{"cobalt_native_renderer_bypass_stage",
+                         std::to_string(kAndroid.bypass_stage)},
+               std::pair{"cobalt_native_renderer_quality",
+                         std::to_string(kAndroid.quality_preset)},
+               std::pair{"cobalt_native_renderer_msaa", std::to_string(kAndroid.msaa)},
+               std::pair{"cobalt_native_renderer_shadow_size",
+                         std::to_string(kAndroid.shadow_size)},
+               std::pair{"cobalt_native_renderer_shadow_cascades",
+                         std::to_string(kAndroid.shadow_cascades)},
+               std::pair{"cobalt_native_anisotropy", std::to_string(kAndroid.anisotropy)},
+               std::pair{"cobalt_native_target_width", std::to_string(kAndroid.target_width)},
+               std::pair{"cobalt_native_target_height", std::to_string(kAndroid.target_height)},
+               std::pair{"cobalt_native_render_scale_pct",
+                         std::to_string(kAndroid.render_scale_pct)},
+               std::pair{"present_effect", std::string(kAndroid.upscaler)},
+               std::pair{"cobalt_frontend_fps", std::to_string(kAndroid.frontend_fps)},
+               std::pair{"cobalt_native_fmv", std::string(kAndroid.native_fmv ? "true" : "false")},
+           }) {
+        if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
+          rex::cvar::SetFlagByName(name, value);
+        }
+      }
+    }
+#endif
     for (const auto& [name, value] : {std::pair{"pinyon_shift_fh1_render_fps_limit", "30"},
                                       std::pair{"gpu_read_pointer_publish_dwords", "1024"},
                                       std::pair{"clear_memory_page_state", "false"},
@@ -254,10 +304,12 @@ class CobaltShiftApp : public rex::ReXApp {
                                       std::pair{"spirv_fast_pixel_math", "true"},
                                       std::pair{"fh1_untile_predicated_tiling", "true"},
                                       std::pair{"fh1_readback_resolve_sizes",
-                                                "32x512,512x256,256x128"},
+                                                cobalt::native_renderer::forzatech_bridge::
+                                                    fm3_c8_promotion::kDefaultReadbackResolveSizes},
                                       std::pair{"fh1_readback_resolve_quiet_frames", "600"},
                                       std::pair{"fh1_readback_enclosing_sizes",
-                                                "2048x2048,1024x1024"},
+                                                cobalt::native_renderer::forzatech_bridge::
+                                                    fm3_c8_promotion::kDefaultReadbackEnclosingSizes},
                                       std::pair{"swap_post_effect_scene_only", "false"},
                                       std::pair{"pinyon_shift_fh1_source_presentation", "true"},
                                       std::pair{"host_present_fps_limit", "0"},
@@ -390,6 +442,43 @@ class CobaltShiftApp : public rex::ReXApp {
   rex::ui::Presenter* presenter() const {
     auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
     return graphics ? graphics->presenter() : nullptr;
+  }
+
+  void TriggerDualCapture() {
+    std::string reason;
+    if (!cobalt::native_renderer::forzatech_bridge::BeginDualCapture(&reason)) {
+      REXLOG_WARN("F12 DualCapture skipped: {}", reason);
+      return;
+    }
+    std::thread([this]() {
+      cobalt::native_renderer::forzatech_bridge::DualCaptureMeta meta{};
+      if (cobalt::native_renderer::forzatech_bridge::WaitForDualCaptureReady(meta, 5000u)) {
+        REXLOG_INFO("F12 DualCapture ready: frame={} world={} car={} {}x{}",
+                    meta.frame_seq, meta.world_name, meta.car_media_name, meta.width, meta.height);
+        if (auto* p = presenter()) {
+          rex::ui::RawImage img;
+          if (p->CaptureGuestOutput(img) && img.width > 0 && img.height > 0) {
+            std::error_code ec;
+            const auto out_dir = user_data_root() / "captures";
+            std::filesystem::create_directories(out_dir, ec);
+            const auto out_path =
+                out_dir / ("dual_f" + std::to_string(meta.frame_seq) + ".ppm");
+            std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+            ofs << "P6\n" << img.width << ' ' << img.height << "\n255\n";
+            for (uint32_t y = 0; y < img.height; ++y) {
+              const uint8_t* row = img.data.data() + size_t(y) * img.stride;
+              for (uint32_t x = 0; x < img.width; ++x) {
+                ofs.write(reinterpret_cast<const char*>(row + size_t(x) * 4u), 3);
+              }
+            }
+            REXLOG_INFO("F12 DualCapture saved: {}", out_path.string());
+          }
+        }
+      } else {
+        REXLOG_WARN("F12 DualCapture timed out waiting for synchronized frame");
+      }
+      cobalt::native_renderer::forzatech_bridge::EndDualCapture();
+    }).detach();
   }
 
   void ToggleSettingsMenu() {

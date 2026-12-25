@@ -1,0 +1,31 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 05: Stage 4 Native HUD vs Xenos HUD Exact-Frame Masked Diff (compare_mode=5)
+
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 912 0000 0 0 0 0 0 0
+input 1080 1000 0 0 0 0 0 0
+input 1092 0000 0 0 0 0 0 0
+input 1260 1000 0 0 0 0 0 0
+input 1272 0000 0 0 0 0 0 0
+input 1500 1000 0 0 0 0 0 0
+input 1512 0000 0 0 0 0 0 0
+input 1800 1000 0 0 0 0 0 0
+input 1812 0000 0 0 0 0 0 0
+input 2100 1000 0 0 0 0 0 0
+input 2112 0000 0 0 0 0 0 0
+input 2400 1000 0 0 0 0 0 0
+input 2412 0000 0 0 0 0 0 0
+
+wait 2500 4500 freeroam
+capture 2680 01_hud_grid
+input 2700 0000 0 255 0 0 0 0
+capture 2920 02_hud_driving
+stop 2960

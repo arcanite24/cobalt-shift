@@ -13,9 +13,18 @@
 #include "guest_native/guest_native.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
+// Verified FM3 culling boundary (Slice C3 RE):
+// - sub_82836508 (3804 B) & sub_82838518 (1440 B) operate ONLY on car cull
+//   records (CPresentation+68..72 -> CPresentationView+800).
+// - Track FPVS 0x18 visibility (sub_82849878 / sub_82848EA8 / sub_8284A370 on
+//   CTrackPresentation+1544/+1712/+1888/+3088) is independent and stays 100%
+//   live regardless of this cvar.
+// - Promoted ON by default after Slice C3 proved Layer-1/4 car visibility
+//   equivalence under AUTH_WORLD_OIDS while keeping Track FPVS 0x18 100% live.
 REXCVAR_DEFINE_BOOL(cobalt_native_scene_cull_bypass, true, "Cobalt Shift",
-                    "Skip guest CPresentationView 3D frustum/LOD culling while the Shift Engine "
-                    "native renderer is actively bypassing guest 3D display lists")
+                    "Skip guest CPresentationView car frustum/LOD culling (sub_82836508/82838518; "
+                    "does NOT affect CTrackPresentation PVS) while the Shift Engine native "
+                    "renderer is actively bypassing guest 3D display lists")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace cobalt::guest_native {

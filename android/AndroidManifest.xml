@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cobalt Shift for Android (Forza Motorsport 3 Ultimate Collection v0.0.0.8).
+  Built locally from the player's own discs by tools/cobalt_android.py and
+  installed on their own device; it is never published. The version attributes,
+  minimum/target SDK, and package name are set by aapt2 during packaging.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:installLocation="auto">
+
+    <!-- Vulkan 1.3-class driver floor for Native ForzaTech & ShiftGlue. -->
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:version="0x403000"
+        android:required="true" />
+
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.gamepad"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+
+    <!-- Controller / device rumble (SDL haptics). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- System-link socket init at menus & local LAN disc transfer. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="Cobalt Shift"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:isGame="true"
+        android:appCategory="game"
+        android:largeHeap="true"
+        android:hardwareAccelerated="true"
+        android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="false">
+
+        <!-- Profiling support from adb without debuggable overhead. -->
+        <profileable android:shell="true" />
+
+        <meta-data android:name="android.max_aspect" android:value="3.0" />
+        <meta-data android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
+
+        <!-- Console-style launcher & Disc 1 + Disc 2 installer entry point. -->
+        <activity
+            android:name="studio.deimos.cobaltshift.SetupActivity"
+            android:label="Cobalt Shift"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="studio.deimos.cobaltshift.SETUP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- Game activity launched by SetupActivity or directly via adb am start. -->
+        <activity
+            android:name="studio.deimos.cobaltshift.CobaltShiftActivity"
+            android:label="Cobalt Shift"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="false"
+            android:alwaysRetainTaskState="true"
+            android:launchMode="singleInstance"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:preferMinimalPostProcessing="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

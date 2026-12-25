@@ -1,0 +1,42 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 07 (Round 3): Active Particle Systems Parity (TireSmoke, Dust1/Dirt1/Grass1, Sparks1, Glass1)
+# Scripted on after-first-race (CrownJewel/ribbon_04): hard launch, full-lock brake+e-brake tire smoke,
+# off-track gravel/grass plume, and barrier/pack contact sparks & glass shatter.
+
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 912 0000 0 0 0 0 0 0
+input 1080 1000 0 0 0 0 0 0
+input 1092 0000 0 0 0 0 0 0
+input 1260 1000 0 0 0 0 0 0
+input 1272 0000 0 0 0 0 0 0
+input 1500 1000 0 0 0 0 0 0
+input 1512 0000 0 0 0 0 0 0
+input 1800 1000 0 0 0 0 0 0
+input 1812 0000 0 0 0 0 0 0
+input 2100 1000 0 0 0 0 0 0
+input 2112 0000 0 0 0 0 0 0
+input 2400 1000 0 0 0 0 0 0
+input 2412 0000 0 0 0 0 0 0
+
+wait 2500 4500 freeroam
+# 1. Full throttle launch up to speed into the Turn 1 approach
+input 2660 0000 0 255 0 0 0 0
+# 2. Hard full-lock handbrake (A=0x1000) + brake (LT=255) slide on asphalt -> TireSmoke + skidmarks
+input 2870 1000 255 0 32767 0 0 0
+capture 2905 01_tire_smoke_ebrake
+# 3. Release handbrake, full throttle hard right off-track into gravel/grass trap -> Dust1 / Dirt1 / Grass1
+input 2915 0000 0 255 24000 0 0 0
+capture 2985 02_offroad_gravel_dust
+# 4. Full throttle angled into Turn 1 wall/barrier & AI pack -> Sparks1 / Glass1
+input 2995 0000 0 255 16000 0 0 0
+capture 3060 03_barrier_sparks_glass
+capture 3095 04_post_impact_particles
+stop 3130

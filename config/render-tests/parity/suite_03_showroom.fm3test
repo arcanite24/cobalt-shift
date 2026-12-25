@@ -9,7 +9,8 @@ input 540 0010 0 0 0 0 0 0
 input 552 0000 0 0 0 0 0 0
 input 720 1000 0 0 0 0 0 0
 input 732 0000 0 0 0 0 0 0
-# Stay on main menu showcase (uitrack) after idle menu fades so 3D showcase is unobstructed
+# Stay on main menu showcase (uitrack) after idle menu fades so 3D showcase is unobstructed.
+# Avoid frame 1520 which lands mid-white-fade UI camera transition on Xenos.
 capture 1280 01_showroom_front
-capture 1520 02_showroom_orbit
-stop 1560
+capture 1360 02_showroom_orbit
+stop 1400

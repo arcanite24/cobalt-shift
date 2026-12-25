@@ -65,7 +65,10 @@ bool IsNativeFmvAudioActive();
 void SetNativeAudioEngineSource(NativeAudioPullFn fn, void* user);
 bool IsNativeAudioEngineActive();
 int32_t GetGuestRadioStation(int32_t* out_off_index = nullptr);
+void SetGuestVoPassthroughActive(bool active);
 bool IsGuestVoPassthroughActive();
+bool IsGuestVoSpeechEnergyActive();
+void FlushAudioDumpWav();
 
 }  // namespace cobalt::guest_native
 

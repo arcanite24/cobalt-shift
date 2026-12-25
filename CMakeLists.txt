@@ -48,6 +48,8 @@ if(COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
     if(WIN32)
         set(COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
             "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/shift_forzatech_render.dll")
+    elseif(ANDROID)
+        set(COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL "libshift_forzatech_render.so")
     else()
         set(COBALT_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
             "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/libshift_forzatech_render.so")
@@ -63,6 +65,8 @@ if(COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
     if(WIN32)
         set(COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
             "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/shift_forzatech_audio.dll")
+    elseif(ANDROID)
+        set(COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL "libshift_forzatech_audio.so")
     else()
         set(COBALT_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
             "${COBALT_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/libshift_forzatech_audio.so")
@@ -77,7 +81,9 @@ set(COBALT_SHIFT_SOURCES
     src/diagnostics.cpp
     src/fm3_render_test.cpp
     src/native_renderer/guest_output_renderer.cpp
+    src/native_renderer/shader_capture.cpp
     src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
+    src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
     src/native_audio/forzatech_audio_bridge.cpp
     src/guest_native/guest_native.cpp
     src/guest_native/crt_math.cpp
@@ -119,6 +125,12 @@ set(COBALT_SHIFT_SOURCES
 
 if(WIN32)
     add_executable(cobalt_shift WIN32 ${COBALT_SHIFT_SOURCES})
+elseif(ANDROID)
+    # SDL's activity loads the game as libmain.so and calls its SDL_main; bind
+    # weak generated PPC function calls locally instead of going through the PLT.
+    add_library(cobalt_shift SHARED ${COBALT_SHIFT_SOURCES})
+    set_target_properties(cobalt_shift PROPERTIES OUTPUT_NAME main)
+    target_link_options(cobalt_shift PRIVATE -Wl,-Bsymbolic-functions)
 else()
     add_executable(cobalt_shift ${COBALT_SHIFT_SOURCES})
 endif()
@@ -162,4 +174,10 @@ if(COBALT_SHIFT_HAS_FORZATECH_AUDIO)
             COMMENT "Staging shift_forzatech_audio.dll beside cobalt_shift"
             VERBATIM)
     endif()
+endif()
+
+option(COBALT_SHIFT_BUILD_TESTS "Build Cobalt Shift host unit tests" ON)
+if(COBALT_SHIFT_BUILD_TESTS AND NOT ANDROID)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

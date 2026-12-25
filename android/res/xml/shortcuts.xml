@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="setup"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_setup_short"
+        android:shortcutLongLabel="@string/shortcut_setup_long">
+        <intent
+            android:action="studio.deimos.cobaltshift.SETUP"
+            android:targetPackage="studio.deimos.cobaltshift"
+            android:targetClass="studio.deimos.cobaltshift.SetupActivity" />
+    </shortcut>
+</shortcuts>

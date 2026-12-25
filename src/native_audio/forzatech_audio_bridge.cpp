@@ -2,10 +2,12 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "native_audio/fm3_audio_c7.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +25,9 @@
 #include <rex/input/input.h>
 #include <rex/input/input_system.h>
 #include <rex/logging/macros.h>
+#include <rex/memory.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xmemory.h>
 #include <rex/ui/overlay/debug_overlay.h>
 
 #if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
@@ -79,6 +84,7 @@ struct AudioApi {
   decltype(&shift_audio_create) create = nullptr;
   decltype(&shift_audio_destroy) destroy = nullptr;
   decltype(&shift_audio_mount_and_open) mount_and_open = nullptr;
+  decltype(&shift_audio_set_world) set_world = nullptr;
   decltype(&shift_audio_swap_car) swap_car = nullptr;
   decltype(&shift_audio_push_vehicle_frame) push_vehicle_frame = nullptr;
   decltype(&shift_audio_push_other_cars) push_other_cars = nullptr;
@@ -101,6 +107,7 @@ struct AudioApi {
   decltype(&shift_audio_trigger_collision) trigger_collision = nullptr;
   decltype(&shift_audio_trigger_landing) trigger_landing = nullptr;
   decltype(&shift_audio_sync_dynamics_snapshots) sync_dynamics_snapshots = nullptr;
+  decltype(&shift_audio_sync_auth_mix) sync_auth_mix = nullptr;
   decltype(&shift_audio_set_dialog_ducking) set_dialog_ducking = nullptr;
   decltype(&shift_audio_set_ambience_state) set_ambience_state = nullptr;
   decltype(&shift_audio_push_showcase) push_showcase = nullptr;
@@ -156,6 +163,7 @@ struct AudioApi {
     create = reinterpret_cast<decltype(create)>(sym("shift_audio_create"));
     destroy = reinterpret_cast<decltype(destroy)>(sym("shift_audio_destroy"));
     mount_and_open = reinterpret_cast<decltype(mount_and_open)>(sym("shift_audio_mount_and_open"));
+    set_world = reinterpret_cast<decltype(set_world)>(sym("shift_audio_set_world"));
     swap_car = reinterpret_cast<decltype(swap_car)>(sym("shift_audio_swap_car"));
     push_vehicle_frame =
         reinterpret_cast<decltype(push_vehicle_frame)>(sym("shift_audio_push_vehicle_frame"));
@@ -192,6 +200,8 @@ struct AudioApi {
         reinterpret_cast<decltype(trigger_landing)>(sym("shift_audio_trigger_landing"));
     sync_dynamics_snapshots = reinterpret_cast<decltype(sync_dynamics_snapshots)>(
         sym("shift_audio_sync_dynamics_snapshots"));
+    sync_auth_mix =
+        reinterpret_cast<decltype(sync_auth_mix)>(sym("shift_audio_sync_auth_mix"));
     set_dialog_ducking =
         reinterpret_cast<decltype(set_dialog_ducking)>(sym("shift_audio_set_dialog_ducking"));
     set_ambience_state =
@@ -221,6 +231,7 @@ struct AudioApi {
     create = nullptr;
     destroy = nullptr;
     mount_and_open = nullptr;
+    set_world = nullptr;
     swap_car = nullptr;
     push_vehicle_frame = nullptr;
     push_other_cars = nullptr;
@@ -243,6 +254,7 @@ struct AudioApi {
     trigger_collision = nullptr;
     trigger_landing = nullptr;
     sync_dynamics_snapshots = nullptr;
+    sync_auth_mix = nullptr;
     set_dialog_ducking = nullptr;
     set_ambience_state = nullptr;
     push_showcase = nullptr;
@@ -315,6 +327,11 @@ class AudioBridgeState {
       return;
     }
 
+    if (!in.world_name.empty() &&
+        (in.world_name != last_world_name_ || in.ribbon_name != last_ribbon_name_)) {
+      SetWorld(in.world_name.c_str(),
+               in.ribbon_name.empty() ? "ribbon_00" : in.ribbon_name.c_str(), in.position);
+    }
     if (!in.car_media.empty() && in.car_media != last_car_media_ &&
         !swap_busy_.load(std::memory_order_acquire)) {
       last_car_media_ = in.car_media;
@@ -366,6 +383,14 @@ class AudioBridgeState {
       vf.wheels[w].surface_group = in.wheels[w].surface_group;
       vf.wheels[w].contact = in.wheels[w].contact;
     }
+    vf.has_camera_pose = in.has_camera_pose ? 1u : 0u;
+    if (in.has_camera_pose) {
+      for (int i = 0; i < 3; ++i) {
+        vf.camera_position[i] = in.camera_position[i];
+        vf.camera_right[i] = in.camera_right[i];
+        vf.camera_forward[i] = in.camera_forward[i];
+      }
+    }
 
     if (ctx_ && api_.push_vehicle_frame) {
       api_.push_vehicle_frame(ctx_, &vf);
@@ -388,13 +413,23 @@ class AudioBridgeState {
           d.is_traffic = s.is_traffic;
           d.archetype = s.archetype;
           d.surface_group = s.surface_group;
+          std::snprintf(d.media_name, sizeof(d.media_name), "%s", s.media_name);
+          d.idle_rpm = s.idle_rpm;
+          d.redline_rpm = s.redline_rpm;
         }
         api_.push_other_cars(ctx_, other_scratch_.data(), uint32_t(n));
       }
+      if (api_.set_rewinding && in.is_rewinding != last_rewinding_) {
+        last_rewinding_ = in.is_rewinding;
+        api_.set_rewinding(ctx_, in.is_rewinding ? 1u : 0u);
+      }
       if (api_.set_snapshot_mode) {
-        const uint32_t snap = in.is_paused ? SHIFT_AUDIO_SNAP_PAUSED
-                                           : (in.in_race ? SHIFT_AUDIO_SNAP_RACE
-                                                         : SHIFT_AUDIO_SNAP_FREEROAM);
+        const uint32_t snap =
+            in.is_paused
+                ? SHIFT_AUDIO_SNAP_PAUSED
+                : (in.is_rewinding ? SHIFT_AUDIO_SNAP_REWIND
+                                   : (in.in_race ? SHIFT_AUDIO_SNAP_RACE
+                                                 : SHIFT_AUDIO_SNAP_FREEROAM));
         if (snap != last_snap_) {
           api_.set_snapshot_mode(ctx_, snap);
           last_snap_ = snap;
@@ -428,7 +463,14 @@ class AudioBridgeState {
           }
         }
       } else if (api_.set_dialog_ducking) {
-        api_.set_dialog_ducking(ctx_, in.vo_ducking ? 1u : 0u);
+        if (in.vo_ducking != last_vo_ducking_) {
+          last_vo_ducking_ = in.vo_ducking;
+          api_.set_dialog_ducking(ctx_, in.vo_ducking ? 1u : 0u);
+          if (REXCVAR_GET(cobalt_audio_audit)) {
+            diagnostics::RecordEvent("audio.vo_ducking",
+                                     {{"active", in.vo_ducking ? "1" : "0"}});
+          }
+        }
       }
       if (api_.set_ambience_state) {
         const float cam_t = in.is_cockpit ? 1.0f : 0.0f;
@@ -444,25 +486,49 @@ class AudioBridgeState {
           last_homespace_mode_ = hmode;
         }
       }
-      DetectPhysicsImpulses(in);
       SyncMixAndRadioLocked(in);
     }
 
     const bool want_own =
-        in.pure_driving && !in.is_paused &&
+        in.pure_driving && !in.is_paused && !in.is_rewinding &&
         !cobalt::native_renderer::forzatech_bridge::IsNativeFmvActive();
     if (want_own) {
       if (stable_frames_ < 4u) ++stable_frames_;
     } else {
       stable_frames_ = 0u;
     }
-    SetOwned(want_own && stable_frames_ >= 4u);
+    const bool own = want_own && stable_frames_ >= 4u;
+    SetOwned(own);
+    if (own) {
+      SyncGuestAudioIsolation(true);
+    }
+  }
+
+  void SetWorld(const char* world_name, const char* ribbon_name, const float spawn_pos[3]) {
+    if (!world_name || !*world_name) return;
+    const std::string w(world_name);
+    const std::string r = (ribbon_name && *ribbon_name) ? std::string(ribbon_name) : std::string("ribbon_00");
+    if (!fm3_audio_c7::ShouldSwitchFm3AudioWorld(w, r)) return;
+    if (w == last_world_name_ && r == last_ribbon_name_) return;
+    last_world_name_ = w;
+    last_ribbon_name_ = r;
+    if (!g_ready.load(std::memory_order_acquire) || !ctx_ || !api_.set_world) return;
+    const float zero_pos[3]{0.0f, 0.0f, 0.0f};
+    if (api_.set_world(ctx_, w.c_str(), r.c_str(), spawn_pos ? spawn_pos : zero_pos) == 0) {
+      REXLOG_INFO("ForzaTech native audio switched world to {}/{}", w, r);
+    }
   }
 
   void NotifyNotDriving() {
     stable_frames_ = 0u;
-    have_prev_vel_ = false;
-    airborne_s_ = 0.0f;
+    if (last_rewinding_ && ctx_ && api_.set_rewinding) {
+      last_rewinding_ = false;
+      api_.set_rewinding(ctx_, 0u);
+    }
+    if (last_vo_ducking_ && ctx_ && api_.set_dialog_ducking) {
+      last_vo_ducking_ = false;
+      api_.set_dialog_ducking(ctx_, 0u);
+    }
     SetOwned(false);
   }
 
@@ -597,9 +663,70 @@ class AudioBridgeState {
     return self->api_.render_stereo(self->ctx_, out_lr, frames);
   }
 
+  void SyncGuestAudioIsolation(bool isolate) {
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (!mem) {
+      if (!isolate) guest_isolator_.Reset();
+      return;
+    }
+    auto check_prot = [&](uint32_t addr, uint32_t size, uint32_t need) -> bool {
+      if (addr < 0x00010000u || addr >= 0xE0000000u || size == 0u || addr + size < addr) {
+        return false;
+      }
+      auto* heap = mem->LookupHeap(addr);
+      if (!heap) return false;
+      uint32_t prot = 0u;
+      if (!heap->QueryProtect(addr, &prot) || (prot & need) != need) return false;
+      const uint32_t end_page = (addr + size - 1u) & ~0xFFFu;
+      if (end_page != (addr & ~0xFFFu)) {
+        auto* end_heap = mem->LookupHeap(end_page);
+        if (!end_heap || !end_heap->QueryProtect(end_page, &prot) || (prot & need) != need) {
+          return false;
+        }
+      }
+      return true;
+    };
+    auto rd_u32 = [&](uint32_t addr, uint32_t& out) -> bool {
+      if (!check_prot(addr, 4u, rex::memory::kMemoryProtectRead)) return false;
+      const uint8_t* p = mem->TranslateVirtual<const uint8_t*>(addr);
+      if (!p) return false;
+      uint32_t v = 0u;
+      std::memcpy(&v, p, sizeof(v));
+      out = rex::byte_swap(v);
+      return true;
+    };
+    auto rd_f32 = [&](uint32_t addr, float& out) -> bool {
+      uint32_t bits = 0u;
+      if (!rd_u32(addr, bits)) return false;
+      out = std::bit_cast<float>(bits);
+      return true;
+    };
+    auto wr_f32 = [&](uint32_t addr, float val) -> bool {
+      if (!check_prot(addr, 4u, rex::memory::kMemoryProtectWrite)) return false;
+      uint8_t* p = mem->TranslateVirtual<uint8_t*>(addr);
+      if (!p) return false;
+      const uint32_t swapped = rex::byte_swap(std::bit_cast<uint32_t>(val));
+      std::memcpy(p, &swapped, sizeof(swapped));
+      return true;
+    };
+    std::lock_guard<std::mutex> lock(isolator_mutex_);
+    const bool was_isolated = guest_isolator_.IsIsolated();
+    (void)guest_isolator_.Sync(isolate, fm3_audio_c7::kAudioEngineSingleton, rd_u32, rd_f32,
+                               wr_f32);
+    cobalt::guest_native::SetGuestVoPassthroughActive(guest_isolator_.IsIsolated());
+    if (was_isolated != guest_isolator_.IsIsolated()) {
+      REXLOG_INFO("ForzaTech FM3 guest CAudioEngine selective isolation {} (ae={:08X})",
+                  guest_isolator_.IsIsolated() ? "ENABLED (+0x400..+0x42C zeroed; UI/VO preserved)"
+                                               : "RESTORED",
+                  guest_isolator_.IsolatedEngineAddr());
+    }
+  }
+
   void SetOwned(bool own) {
     const bool prev = g_active.exchange(own, std::memory_order_acq_rel);
     if (prev != own) {
+      SyncGuestAudioIsolation(own);
       cobalt::guest_native::SetNativeAudioEngineSource(own ? &RenderStereoThunk : nullptr,
                                                                this);
       diagnostics::RecordEvent("audio.forzatech_native_mode", {{"active", own ? "1" : "0"}});
@@ -614,12 +741,15 @@ class AudioBridgeState {
       mount_copy = mount_;
     }
     const std::string car = in.car_media.empty() ? std::string("AUD_R8_08") : in.car_media;
-    const std::string world = "LagunaSeca";
+    const std::string world = in.world_name.empty() ? std::string("LagunaSeca") : in.world_name;
+    const std::string ribbon = in.ribbon_name.empty() ? std::string("ribbon_00") : in.ribbon_name;
     const double idle = in.idle_rpm;
     const double red = in.redline_rpm;
     const float sx = in.position[0], sy = in.position[1], sz = in.position[2];
     last_car_media_ = car;
-    init_thread_ = std::thread([this, mount_copy, car, world, idle, red, sx, sy, sz]() {
+    last_world_name_ = world;
+    last_ribbon_name_ = ribbon;
+    init_thread_ = std::thread([this, mount_copy, car, world, ribbon, idle, red, sx, sy, sz]() {
       if (shutting_down_.load(std::memory_order_acquire)) return;
       if (!api_.Load()) {
         REXLOG_WARN("ForzaTech native audio DLL not found; keeping guest FMOD");
@@ -634,6 +764,7 @@ class AudioBridgeState {
       const std::string game_u8 = mount_copy.game_root.string();
       const std::string tu_u8 = mount_copy.tu_path.string();
       const std::string dlc_u8 = mount_copy.dlc_dir.string();
+      const std::string disc2_u8 = mount_copy.disc2_path.string();
       const std::string cache_u8 = mount_copy.cache_dir.string();
       std::vector<std::string> mod_u8;
       std::vector<const char*> mod_ptrs;
@@ -649,6 +780,7 @@ class AudioBridgeState {
       md.game_root = game_u8.c_str();
       md.tu_path = tu_u8.empty() ? nullptr : tu_u8.c_str();
       md.dlc_dir = dlc_u8.empty() ? nullptr : dlc_u8.c_str();
+      md.disc2_path = disc2_u8.empty() ? nullptr : disc2_u8.c_str();
       md.cache_dir = cache_u8.empty() ? nullptr : cache_u8.c_str();
       md.world_name = world.c_str();
       md.initial_car_media = car.c_str();
@@ -659,6 +791,7 @@ class AudioBridgeState {
       md.spawn_pos[2] = sz;
       md.mod_root_count = uint32_t(mod_ptrs.size());
       for (size_t i = 0; i < mod_ptrs.size(); ++i) md.mod_roots[i] = mod_ptrs[i];
+      md.title_id = 3u;  // SHIFT_TITLE_FM3
       md.game_id = "fm3";
 
       if (api_.mount_and_open(c, &md, err, sizeof(err)) != 0) {
@@ -670,10 +803,16 @@ class AudioBridgeState {
         api_.destroy(c);
         return;
       }
+      if (api_.set_world && !ribbon.empty()) {
+        const float sp[3]{sx, sy, sz};
+        (void)api_.set_world(c, world.c_str(), ribbon.c_str(), sp);
+      }
       ctx_ = c;
       g_ready.store(true, std::memory_order_release);
-      REXLOG_INFO("ForzaTech native audio ready (game=fm3, world={}, car={})", world, car);
-      diagnostics::RecordEvent("audio.forzatech_native_ready", {{"world", world}, {"car", car}});
+      REXLOG_INFO("ForzaTech native audio ready (game=fm3, world={}/{}, car={}, disc2={})", world,
+                  ribbon, car, disc2_u8.empty() ? "none" : disc2_u8);
+      diagnostics::RecordEvent("audio.forzatech_native_ready",
+                               {{"world", world}, {"ribbon", ribbon}, {"car", car}});
     });
   }
 
@@ -713,13 +852,15 @@ class AudioBridgeState {
                            pct(m_mus));
       }
     }
-    const bool custom_music = REXCVAR_GET(cobalt_music);
-    if (api_.set_radio_off && custom_music != last_custom_music_) {
-      last_custom_music_ = custom_music;
-      api_.set_radio_off(ctx_, custom_music ? 1u : 0u);
-      if (!custom_music) last_guest_station_ = -2;
+    // Slice C7: Fix inverted cobalt_music logic (cobalt_music=true => radio_off=0, music ON!).
+    const bool music_enabled = REXCVAR_GET(cobalt_music);
+    const bool radio_off = fm3_audio_c7::ComputeFm3MusicRadioOff(music_enabled);
+    if (api_.set_radio_off && int(radio_off) != last_radio_off_) {
+      last_radio_off_ = int(radio_off);
+      api_.set_radio_off(ctx_, radio_off ? 1u : 0u);
+      if (!radio_off) last_guest_station_ = -2;
     }
-    if (!custom_music) {
+    if (!radio_off) {
       int32_t off_idx = 7;
       const int32_t guest_st = cobalt::guest_native::GetGuestRadioStation(&off_idx);
       if (guest_st >= 0) {
@@ -756,64 +897,9 @@ class AudioBridgeState {
     if (swap_thread_.joinable()) swap_thread_.join();
   }
 
-  void DetectPhysicsImpulses(const DrivingAudioInput& in) {
-    const float dt = std::clamp(in.dt_sec, 0.001f, 0.1f);
-    if (collision_cooldown_s_ > 0.0f) {
-      collision_cooldown_s_ = std::max(0.0f, collision_cooldown_s_ - dt);
-    }
-    if (in.is_paused) {
-      have_prev_vel_ = false;
-      return;
-    }
-    int grounded_wheels = 0;
-    for (int w = 0; w < 4; ++w) {
-      if (in.wheels[w].contact != 0u) ++grounded_wheels;
-    }
-    if (grounded_wheels == 0) {
-      airborne_s_ += dt;
-    } else {
-      if (airborne_s_ >= 0.25f && api_.trigger_landing && ctx_) {
-        const float impact_vy = std::max(2.0f, std::fabs(in.velocity[1]));
-        api_.trigger_landing(ctx_, impact_vy, airborne_s_, in.position,
-                             in.wheels[0].surface_group <= 3u ? in.wheels[0].surface_group : 0u);
-      }
-      airborne_s_ = 0.0f;
-    }
-    if (have_prev_vel_ && collision_cooldown_s_ <= 0.0f && api_.trigger_collision && ctx_) {
-      const float dvx = in.velocity[0] - prev_vel_[0];
-      const float dvy = in.velocity[1] - prev_vel_[1];
-      const float dvz = in.velocity[2] - prev_vel_[2];
-      const float dv = std::sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
-      const float decel = dv / std::max(dt, 0.004f);
-      if (decel >= 32.0f && dv >= 1.2f && dv < 90.0f) {
-        bool near_car = false;
-        for (const auto& oc : in.other_cars) {
-          const float dx = oc.position[0] - in.position[0];
-          const float dy = oc.position[1] - in.position[1];
-          const float dz = oc.position[2] - in.position[2];
-          if (dx * dx + dy * dy + dz * dz < 25.0f) {
-            near_car = true;
-            break;
-          }
-        }
-        api_.trigger_collision(ctx_, dv, in.position, near_car ? 1u : 0u, 0u,
-                               in.wheels[0].surface_index, nullptr);
-        const double pos_d[3] = {double(in.position[0]), double(in.position[1]) + 0.6,
-                                 double(in.position[2])};
-        const float inv_dv = 1.0f / std::max(dv, 1e-3f);
-        const float nrm[3] = {dvx * inv_dv, std::max(0.25f, dvy * inv_dv), dvz * inv_dv};
-        cobalt::native_renderer::forzatech_bridge::TriggerCollisionVfx(
-            pos_d, nrm, in.velocity, dv, near_car || dv >= 4.5f, dv >= 11.0f);
-        collision_cooldown_s_ = 0.14f;
-      }
-    }
-    prev_vel_[0] = in.velocity[0];
-    prev_vel_[1] = in.velocity[1];
-    prev_vel_[2] = in.velocity[2];
-    have_prev_vel_ = true;
-  }
-
   std::mutex mutex_;
+  std::mutex isolator_mutex_;
+  fm3_audio_c7::Fm3GuestCategoryIsolator guest_isolator_{};
   MountConfig mount_{};
   bool installed_ = false;
   AudioApi api_{};
@@ -824,22 +910,22 @@ class AudioBridgeState {
   std::atomic<bool> swap_busy_{false};
   std::atomic<bool> shutting_down_{false};
   std::string last_car_media_;
+  std::string last_world_name_;
+  std::string last_ribbon_name_;
   uint32_t last_snap_ = UINT32_MAX;
   int32_t last_race_mode_ = -1;
   int32_t last_homespace_mode_ = -1;
   int32_t last_audit_snaps_[9]{-1, -1, -1, -1, -1, -1, -1, -1, -1};
   float duck_gain_ = 1.0f;
   float last_applied_duck_ = 1.0f;
-  bool have_prev_vel_ = false;
-  float prev_vel_[3]{};
-  float airborne_s_ = 0.0f;
-  float collision_cooldown_s_ = 0.0f;
+  bool last_vo_ducking_ = false;
+  bool last_rewinding_ = false;
   uint32_t stable_frames_ = 0u;
   uint16_t prev_buttons_ = 0u;
   int32_t last_guest_station_ = -2;
   bool mix_synced_ = false;
   int32_t last_mix_[6]{};
-  bool last_custom_music_ = false;
+  int last_radio_off_ = -1;
   std::vector<ShiftAudioOtherCar> other_scratch_;
 };
 
@@ -864,6 +950,8 @@ void Install(const MountConfig& mount) {
 void Uninstall() {
 #if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
   rex::ui::UnregisterDebugOverlaySection("shift_audio");
+  cobalt::guest_native::SetGuestVoPassthroughActive(false);
+  cobalt::guest_native::FlushAudioDumpWav();
   State().Uninstall();
 #endif
 }
@@ -873,6 +961,16 @@ void UpdateFromGuestScene(const DrivingAudioInput& input) {
   State().UpdateFromGuestScene(input);
 #else
   (void)input;
+#endif
+}
+
+void SetWorld(const char* world_name, const char* ribbon_name, const float spawn_pos[3]) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
+  State().SetWorld(world_name, ribbon_name, spawn_pos);
+#else
+  (void)world_name;
+  (void)ribbon_name;
+  (void)spawn_pos;
 #endif
 }
 

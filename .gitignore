@@ -14,4 +14,5 @@ user/
 out/
 build/
 .local/
-.local/
+__pycache__/
+android/libs/

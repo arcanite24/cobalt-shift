@@ -18,13 +18,16 @@
 #include <rex/system/xmemory.h>
 
 #include "guest_native/guest_native.h"
+#include "native_renderer/forzatech_bridge/fm3_c8_promotion.h"
 
 REXCVAR_DEFINE_UINT32(cobalt_audio_update_interval, 2, "Cobalt Shift",
                       "Run FM3's per-frame deferred audio updates on up to 1 frame in N "
                       "(keeping >= 30 Hz and carrying skipped dt; 1 = every frame)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_UINT32(cobalt_audio_update_mask, 0xF, "Cobalt Shift",
-                      "Bitmask of deferred audio updates to throttle (0=car, 1=car2, 2=mgr, 3=mgr2)")
+REXCVAR_DEFINE_UINT32(cobalt_audio_update_mask, 0x1, "Cobalt Shift",
+                      "Bitmask of deferred audio updates to throttle (0=car, 1=car2, 2=mgr, 3=mgr2; "
+                      "default 0x1 throttles only droppable CCarAudioDeferred::Update while keeping "
+                      "CAudioManagerDeferred::Update/FMOD EventSystem::update unthrottled at 1)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace cobalt::guest_native {
@@ -76,16 +79,10 @@ struct State {
 };
 State g_state;
 
-uint32_t EffectiveInterval() {
-  if (IsNativeAudioEngineActive()) return 8u;
-  const uint32_t limit = REXCVAR_GET(cobalt_audio_update_interval);
-  if (limit <= 1) return 1;
-  if (g_state.drain_seconds <= 0.0) return 1;
-  const double max_for_30hz = (1.0 / 30.0) / g_state.drain_seconds;
-  uint32_t n = static_cast<uint32_t>(max_for_30hz);
-  if (n < 1) n = 1;
-  if (n > limit) n = limit;
-  return n;
+uint32_t EffectiveInterval(uint32_t cmd_idx) {
+  return cobalt::native_renderer::forzatech_bridge::fm3_c8_promotion::ComputeFm3AudioUpdateInterval(
+      cmd_idx, IsNativeAudioEngineActive(), REXCVAR_GET(cobalt_audio_update_interval),
+      g_state.drain_seconds);
 }
 
 template <uint32_t Idx>
@@ -123,7 +120,7 @@ bool ThrottleCommand(PPCContext& ctx, uint8_t* base) {
     *entry = Entry{object, Idx, 0, 0.0f, 0};
   }
 
-  const uint32_t interval = EffectiveInterval();
+  const uint32_t interval = EffectiveInterval(Idx);
   const uint8_t cur_flag = cmd.flagged ? *Host(base, payload + 8) : 0u;
   const bool flag_changed = cmd.flagged && (cur_flag != entry->flag);
   const float dt = cmd.timed ? LoadF32(base, payload + 4) : 0.0f;

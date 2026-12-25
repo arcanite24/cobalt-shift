@@ -16,6 +16,8 @@ struct MountConfig {
   std::filesystem::path game_root;
   std::filesystem::path tu_path;
   std::filesystem::path dlc_dir;
+  std::filesystem::path disc2_path;
+  std::filesystem::path cache_dir;
   std::vector<std::filesystem::path> mod_roots;
 };
 
@@ -23,11 +25,13 @@ void Install(rex::system::IGraphicsSystem* graphics_system, const MountConfig& m
 void Uninstall(rex::system::IGraphicsSystem* graphics_system);
 
 void ObserveVdSwap(uint64_t source_frame_seq);
+void ObserveSimStepComplete(uint32_t pose_ring_addr, const uint8_t* base);
 void ObserveCameraHandoff(uint32_t director_addr, const uint8_t* base);
 void ObserveTrackLoad(std::string_view track_name, std::string_view ribbon_name);
 void ObserveCarDraw(uint32_t car_obj_addr, const uint8_t* base);
 void ObserveRaceSession(uint32_t session_addr);
 void ObserveGameMode(uint32_t game_mode);
+void RequestParityBundle(std::string_view name);
 
 bool ShouldBypassGuest3dDisplayLists();
 bool ShouldBypassGuestDirect3dDraws();
@@ -48,12 +52,44 @@ bool IsDllLoaded();
 bool IsNativeActive();
 bool IsNativeFullBypassActive();
 
+struct NativeF3TelemetrySnapshot {
+  bool dll_loaded = false;
+  bool renderer_ready = false;
+  bool bypass_active = false;
+  bool full_bypass = false;
+  bool fmv_active = false;
+  bool pipeline_cache_warm = false;
+  bool prime_spawn_ready = false;
+  uint32_t bypass_stage = 0u;
+  uint32_t quality_preset = 0u;
+  uint32_t frame_flags = 0u;
+  uint32_t draws_drawn = 0u;
+  uint32_t visible_crowd_spectators = 0u;
+  char world_spec[96]{};
+  char device_name[128]{};
+};
+void GetF3TelemetrySnapshot(NativeF3TelemetrySnapshot& out);
+
 void NotifySaveDecrypted();
 void PrewarmPlayerCar(int32_t car_id, const char* media_name, uint64_t stable_id);
 bool ShouldHoldLoadingScreenForPriming();
 void RegisterLoadingScreenDeadline(uint32_t renderer_guest_addr);
 void TriggerCollisionVfx(const double pos[3], const float normal[3], const float vel[3],
                          float rel_speed_mps, bool should_spark, bool glass_shatter);
+void TriggerCollisionVfxEx(const double pos[3], const float normal[3], const float vel[3],
+                           float rel_speed_mps, int32_t surface_index, bool is_scrape,
+                           bool glass_shatter);
+bool SetCarLiveryBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes, uint32_t width,
+                        uint32_t height, uint32_t format);
+bool SetCarDigitalGaugeRgba(uint64_t stable_id, const uint8_t* rgba, uint32_t width,
+                            uint32_t height);
+bool SetCarDigitalGaugeBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes,
+                              uint32_t width, uint32_t height, uint32_t format);
+void ClearCarDigitalGauge(uint64_t stable_id);
+void SetCarDamageEx(uint64_t stable_id, float body_dirt, float tyre_dirt, float overall_damage,
+                    uint32_t detached_mask, uint32_t glass_broken_mask,
+                    const float glass_damage[5]);
+void ResetAutoExposure();
 
 struct GuestRaceStatsSnapshot {
   double race_time_s = 0.0;

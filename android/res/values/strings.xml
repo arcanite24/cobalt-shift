@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_setup_short">Setup Disc 1 &amp; 2</string>
+    <string name="shortcut_setup_long">Configure Disc 1, Disc 2 Marketplace packs, and storage</string>
+</resources>

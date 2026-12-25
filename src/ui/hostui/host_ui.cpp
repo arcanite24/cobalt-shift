@@ -1406,11 +1406,28 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   }
 
   const auto& rows = screen.rows();
-  // A note takes the last row's place, above the button help.
+  // A note sits above the footer rule and button help. Reserve a second row
+  // whenever the note wraps so line 2 clears kFootRule (650) and the footer bar.
   const std::string note = screen.note();
+  constexpr float kNoteSize = 18.0f;
+  constexpr float kNoteWidth = kListRight - kListText - 16.0f;
+  size_t note_rows = 0;
+  if (!note.empty()) {
+    note_rows = 1;
+    bool wraps = note.find('\n') != std::string::npos;
+    if (!wraps) {
+      Text& measure = TextFor(Face::kLabel, kNoteSize);
+      const std::u32string decoded = DecodeUtf8(note);
+      PrepareText(measure, decoded);
+      wraps = (measure.atlas->Measure(decoded) / canvas_.scale) > kNoteWidth;
+    }
+    if (wraps) {
+      note_rows = 2;
+    }
+  }
   const size_t body_rows = size_t(std::ceil((rows_top - kListTop) / kListPitch));
   const size_t room = kListRows > body_rows + 1 ? kListRows - body_rows : 1;
-  const size_t visible_rows = note.empty() || room == 1 ? room : room - 1;
+  const size_t visible_rows = room > note_rows ? room - note_rows : 1;
   size_t first = 0;
   if (rows.size() > visible_rows && screen.focus() >= visible_rows / 2) {
     first = std::min(screen.focus() - visible_rows / 2, rows.size() - visible_rows);
@@ -1458,9 +1475,12 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   }
 
   if (!note.empty()) {
-    const float note_top = rows_top + float(std::min(rows.size(), visible_rows)) * kListPitch;
-    DrawWrapped(Face::kLabel, 18.0f, note, kListText, note_top + 8.0f,
-                kListRight - kListText - 16.0f, kHelpText, 2);
+    const float note_height = 8.0f + float(note_rows) * (kNoteSize * 1.25f);
+    const float max_note_top = kFootRule - note_height - 6.0f;
+    const float natural_top = rows_top + float(std::min(rows.size(), visible_rows)) * kListPitch;
+    const float note_top = std::min(natural_top, max_note_top);
+    DrawWrapped(Face::kLabel, kNoteSize, note, kListText, note_top + 8.0f, kNoteWidth, kHelpText,
+                2);
   }
   DrawRect(kListLeft, kFootRule, kListRight - kListLeft, 1.0f, kRule);
 

@@ -15,6 +15,7 @@ struct MountConfig {
   std::filesystem::path game_root;
   std::filesystem::path tu_path;
   std::filesystem::path dlc_dir;
+  std::filesystem::path disc2_path;
   std::filesystem::path cache_dir;
   std::vector<std::filesystem::path> mod_roots;
   rex::input::InputSystem* input_system = nullptr;
@@ -34,6 +35,9 @@ struct WheelInput {
 
 struct OtherCarInput {
   uint32_t car_id = 0;
+  char media_name[64]{};
+  float idle_rpm = 900.0f;
+  float redline_rpm = 7500.0f;
   float position[3]{};
   float velocity[3]{};
   float rpm = 1000.0f;
@@ -49,18 +53,25 @@ struct DrivingAudioInput {
   bool valid_driving = false;
   bool pure_driving = false;
   bool is_paused = false;
+  bool is_rewinding = false;
   bool in_race = false;
   bool pre_event = false;
   bool vo_ducking = false;
   bool is_cockpit = false;
   uint8_t camera_view = 0;  // 0=Follow, 1=Cockpit, 2=Hood, 3=Bumper
   uint32_t track_id = 0;
+  std::string world_name;
+  std::string ribbon_name;
   float time_of_day_sec = 45000.0f;
   std::string car_media;
   float position[3]{};
   float velocity[3]{};
   float right[3]{1.0f, 0.0f, 0.0f};
   float forward[3]{0.0f, 0.0f, 1.0f};
+  bool has_camera_pose = false;
+  float camera_position[3]{};
+  float camera_right[3]{1.0f, 0.0f, 0.0f};
+  float camera_forward[3]{0.0f, 0.0f, 1.0f};
   double rpm = 850.0;
   double idle_rpm = 850.0;
   double redline_rpm = 7000.0;
@@ -93,6 +104,7 @@ void Install(const MountConfig& mount);
 void Uninstall();
 
 void UpdateFromGuestScene(const DrivingAudioInput& input);
+void SetWorld(const char* world_name, const char* ribbon_name, const float spawn_pos[3]);
 void NotifyNotDriving();
 void PlayUiEvent(const char* play_name, const char* scene = nullptr, float gain = 1.0f);
 void TriggerVo(const char* trigger_id, bool interrupt = false, int32_t variant = -1);

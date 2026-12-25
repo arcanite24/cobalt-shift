@@ -1,0 +1,38 @@
+cobalt-shift-fm3-render-test-v1
+# clock-hz 60
+# Suite 06: Native Audio & FMV / Menu-to-Race-to-Pause Lifecycle Transitions
+
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 372 0000 0 0 0 0 0 0
+input 540 0010 0 0 0 0 0 0
+input 552 0000 0 0 0 0 0 0
+input 720 1000 0 0 0 0 0 0
+input 732 0000 0 0 0 0 0 0
+# Capture homespace / menu showcase audio+visual state after idle menu sidebar fades out
+# (avoiding frame 960 where the 22% black left UI sidebar overlaps compare=3).
+capture 1280 01_homespace_menu
+input 1340 1000 0 0 0 0 0 0
+input 1352 0000 0 0 0 0 0 0
+input 1520 1000 0 0 0 0 0 0
+input 1532 0000 0 0 0 0 0 0
+input 1700 1000 0 0 0 0 0 0
+input 1712 0000 0 0 0 0 0 0
+input 1940 1000 0 0 0 0 0 0
+input 1952 0000 0 0 0 0 0 0
+input 2240 1000 0 0 0 0 0 0
+input 2252 0000 0 0 0 0 0 0
+input 2540 1000 0 0 0 0 0 0
+input 2552 0000 0 0 0 0 0 0
+input 2840 1000 0 0 0 0 0 0
+input 2852 0000 0 0 0 0 0 0
+
+wait 2920 4820 freeroam
+capture 3060 02_race_launch_audio
+input 3070 0000 0 255 0 0 0 0
+capture 3240 03_race_driving_audio
+# Press Start (0x0010) to verify Stage 4 <-> Stage 3 Pause UI4 & audio transition
+input 3260 0010 0 0 0 0 0 0
+input 3272 0000 0 0 0 0 0 0
+capture 3360 04_pause_transition
+stop 3400

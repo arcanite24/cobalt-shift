@@ -7,9 +7,14 @@ series, after [Pinyon Shift](https://github.com/arcanite24/pinyon-shift) (Forza 
 **Goal:** the best performance and the lowest hardware requirements we can reach. Exact console
 behaviour comes second.
 
-**Status:** playable: menus, career and races run natively. The project is tracked in this
-repository's issues.
+**Status:** playable: menus, career, Disc 2 tracks/cars, and races run on the promoted
+**Native ForzaTech** Vulkan 1.3 renderer (`shift_forzatech_render.dll`, ABI v24, Stage 4 HUD
+bypass default) and native FMOD audio backend (`shift_forzatech_audio.dll`, ABI v7). Xenos PM4
+remains available via `--cobalt_native_renderer=xenos`, lockstep comparison (`--cobalt_native_renderer_compare=1..5`),
+and F12 synchronized dual-capture. Verified FM3 UC `v0.0.0.8` symbols and struct offsets live in
+`config/mod/fm3-symbols.toml` and are validated by `ctest` (`11/11` unit & negative-control suites).
 
+- [AGENTS.md](AGENTS.md): Zero-Guessing RE law, guest-authoritative single-subsystem contract, and 5-layer parity workflow.
 - [docs/RESEARCH.md](docs/RESEARCH.md): what to take from other 360 recomp projects (items CB-*).
 - [docs/NATIVE_RENDERER_RESEARCH.md](docs/NATIVE_RENDERER_RESEARCH.md): whether FM3 can drop the
   PM4 emulation for a D3D-level renderer (items NR-*).

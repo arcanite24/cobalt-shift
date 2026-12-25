@@ -27,6 +27,7 @@
 
 #include "diagnostics.h"
 #include "frontend_rate.h"
+#include "native_renderer/forzatech_bridge/fm3_c8_promotion.h"
 
 namespace cobalt::ui {
 namespace {
@@ -82,13 +83,24 @@ std::string Upper(std::string text) {
 }
 
 bool IsTemporalEffect(std::string_view effect) {
-  return SameValue(effect, "fsr2") || SameValue(effect, "fsr3") || SameValue(effect, "dlss");
+  return SameValue(effect, "fsr2") || SameValue(effect, "fsr3") || SameValue(effect, "dlss") ||
+         SameValue(effect, "xess") || SameValue(effect, "sgsr2");
 }
 
 std::string TemporalUpscalerLabel(std::string_view id) {
-  return SameValue(id, "fsr2")   ? "FSR 2"
-         : SameValue(id, "fsr3") ? "FSR 3"
-         : SameValue(id, "dlss") ? "DLSS"
+  return SameValue(id, "fsr2")    ? "FSR 2"
+         : SameValue(id, "fsr3")  ? "FSR 3"
+         : SameValue(id, "dlss")  ? "DLSS"
+         : SameValue(id, "xess")  ? "XESS"
+         : SameValue(id, "sgsr2") ? "SGSR 2"
+                                  : Upper(std::string(id));
+}
+
+std::string FrameGeneratorLabel(std::string_view id) {
+  return SameValue(id, "fsr3")   ? "FSR 3"
+         : SameValue(id, "dlss") ? "DLSS FG"
+         : SameValue(id, "mvfg") ? "MVFG"
+         : SameValue(id, "lsfg") ? "LSFG"
                                  : Upper(std::string(id));
 }
 
@@ -338,7 +350,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
     const std::string saved = Unquote(Live("present_frame_generation"));
     for (const rex::ui::UpscalerInfo& info : services_.frame_generators()) {
       if (info.available || SameValue(saved, info.id)) {
-        generators.push_back({SameValue(info.id, "fsr3") ? std::string("FSR 3") : Upper(info.id),
+        generators.push_back({FrameGeneratorLabel(info.id),
                               {{"present_frame_generation", "\"" + info.id + "\""}}});
       }
     }
@@ -509,20 +521,31 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                          {{"XENOS (ORIGINAL)", {{"cobalt_native_renderer", "\"xenos\""}}},
                           {"SHIFT NATIVE", {{"cobalt_native_renderer", "\"native\""}}}}));
   rows.push_back(Setting("NATIVE QUALITY",
-                         {{"LOW", {{"cobalt_native_renderer_quality", "0"}}},
+                         {{"RETAIL PURE", {{"cobalt_native_renderer_quality", "4"}}},
+                          {"LOW", {{"cobalt_native_renderer_quality", "0"}}},
                           {"MEDIUM", {{"cobalt_native_renderer_quality", "1"}}},
                           {"HIGH", {{"cobalt_native_renderer_quality", "2"}}},
                           {"ULTRA", {{"cobalt_native_renderer_quality", "3"}}},
-                          {"RETAIL PURE", {{"cobalt_native_renderer_quality", "4"}}}}));
+                          {"CUSTOM", {{"cobalt_native_renderer_quality", "5"}}}}));
   rows.push_back(Setting("NATIVE MSAA",
                          {{"OFF", {{"cobalt_native_renderer_msaa", "1"}}},
                           {"2X", {{"cobalt_native_renderer_msaa", "2"}}},
                           {"4X", {{"cobalt_native_renderer_msaa", "4"}}}}));
+  rows.push_back(Setting("NATIVE SHADOWS",
+                         {{"OFF", {{"cobalt_native_renderer_shadow_size", "0"}}},
+                          {"1024", {{"cobalt_native_renderer_shadow_size", "1024"}}},
+                          {"2048", {{"cobalt_native_renderer_shadow_size", "2048"}}},
+                          {"4096", {{"cobalt_native_renderer_shadow_size", "4096"}}}}));
+  rows.push_back(Setting("NATIVE RAY TRACING",
+                         {{"OFF", {{"cobalt_native_renderer_rt", "0"}}},
+                          {"HYBRID", {{"cobalt_native_renderer_rt", "1"}}},
+                          {"PATH TRACE", {{"cobalt_native_renderer_rt", "2"}}}}));
   rows.push_back(Setting("NATIVE BYPASS STAGE",
                          {{"STAGE 1 (GPU)", {{"cobalt_native_renderer_bypass_stage", "1"}}},
                           {"STAGE 2 (CMD BUF)", {{"cobalt_native_renderer_bypass_stage", "2"}}},
                           {"STAGE 3 (DIRECT)", {{"cobalt_native_renderer_bypass_stage", "3"}}},
                           {"STAGE 4 (FULL + HUD)", {{"cobalt_native_renderer_bypass_stage", "4"}}}}));
+  rows.push_back(Toggle("NATIVE WMV9 FMV", "cobalt_native_fmv"));
   rows.push_back(Setting("NATIVE COMPARE",
                          {{"OFF", {{"cobalt_native_renderer_compare", "0"}}},
                           {"SPLIT", {{"cobalt_native_renderer_compare", "1"}}},
@@ -593,23 +616,56 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   // cobalt_low_end: the integrated-GPU preset (src/cobalt_shift_app.h). Its
   // settings apply where the file leaves them at their defaults.
   rows.push_back(Toggle("LOW-END PRESET", "cobalt_low_end", true));
-  return std::make_unique<MenuScreen>("GRAPHICS", std::move(rows),
-                                      [self = shared_from_this()] { return self->ResolutionLine(); });
+  auto note = [self = shared_from_this()] {
+    cobalt::native_renderer::forzatech_bridge::fm3_c8_promotion::Fm3HardwareCapabilityInput hw{};
+#if defined(__ANDROID__)
+    hw.is_mobile = true;
+#endif
+    if (self->services_.upscalers) {
+      for (const auto& u : self->services_.upscalers()) {
+        if (u.available) hw.available_upscalers.push_back(u.id);
+      }
+    }
+    if (self->services_.frame_generators) {
+      for (const auto& g : self->services_.frame_generators()) {
+        if (g.available) hw.available_frame_generators.push_back(g.id);
+      }
+    }
+    const auto prof =
+        cobalt::native_renderer::forzatech_bridge::fm3_c8_promotion::DetectFm3HardwareProfile(hw);
+    return self->ResolutionLine() + " | HW: " + prof.tier_label + " (" +
+           Upper(prof.recommended_upscaler) + ")";
+  };
+  return std::make_unique<MenuScreen>("GRAPHICS", std::move(rows), std::move(note));
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   std::vector<MenuRow> rows;
   rows.push_back(Toggle("MUTE", "audio_mute"));
   rows.push_back(Toggle("SHIFT NATIVE AUDIO", "cobalt_native_audio"));
+  rows.push_back(Toggle("MUSIC PLAYBACK", "cobalt_music"));
+  auto mix_choices = [](const char* cvar) {
+    return std::vector<Choice>{{"0%", {{cvar, "0"}}},     {"25%", {{cvar, "25"}}},
+                               {"50%", {{cvar, "50"}}},   {"75%", {{cvar, "75"}}},
+                               {"100%", {{cvar, "100"}}}, {"125%", {{cvar, "125"}}},
+                               {"150%", {{cvar, "150"}}}};
+  };
+  rows.push_back(Setting("ENGINE VOLUME", mix_choices("cobalt_mix_engine")));
+  rows.push_back(Setting("OPPONENTS VOLUME", mix_choices("cobalt_mix_opponents")));
+  rows.push_back(Setting("TYRES VOLUME", mix_choices("cobalt_mix_tyres")));
+  rows.push_back(Setting("WIND VOLUME", mix_choices("cobalt_mix_wind")));
+  rows.push_back(Setting("AMBIENCE VOLUME", mix_choices("cobalt_mix_ambience")));
+  rows.push_back(Setting("MUSIC VOLUME", mix_choices("cobalt_mix_music")));
   return std::make_unique<MenuScreen>("AUDIO", std::move(rows));
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Gameplay() {
   std::vector<MenuRow> rows;
   // Read as the game boots (src/intro_skip.cpp).
-  rows.push_back(Toggle("SKIP INTRO AND LEGAL SCREENS", "cobalt_skip_intro"));
+  rows.push_back(Toggle("SKIP INTRO AND COPYRIGHT SCREENS", "cobalt_skip_intro"));
+  rows.push_back(Toggle("FAST LOADING SCREENS", "cobalt_fast_loading"));
   return std::make_unique<MenuScreen>("GAMEPLAY", std::move(rows), [] {
-    return std::string("FROM THE NEXT START");
+    return std::string("INTRO SKIP APPLIES FROM THE NEXT START");
   });
 }
 
