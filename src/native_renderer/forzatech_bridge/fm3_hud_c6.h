@@ -577,6 +577,7 @@ inline void ApplyFm3HudAndCircuitExt(const Fm3EndConditionInfo& ec,
   ext.lap_split_delta_s = sc.has_split_delta ? float(sc.split_delta_s) : 0.0f;
   ext.best_lap_s = float(sc.best_lap_s);
   ext.last_lap_s = float(sc.last_lap_s);
+  ext.challenge_mode = 0u;  // ABI v26: standard FM3 circuit race (Rivals/TopGear fields zeroed).
 
   hud.abs_active = tel.abs_active ? 1u : 0u;
   hud.tcs_active = tel.tcs_active ? 1u : 0u;

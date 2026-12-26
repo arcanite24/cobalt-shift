@@ -60,6 +60,8 @@ bool xeXamIsUIActive();
 
 #if defined(COBALT_SHIFT_HAS_FORZATECH_RENDER) && COBALT_SHIFT_HAS_FORZATECH_RENDER
 #include <shift/forzatech_render_api.h>
+static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u,
+              "cobalt-shift native render bridge requires ForzaTech Render ABI v26+");
 #include <vulkan/vulkan.h>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1331,6 +1333,7 @@ class BridgeState {
         out.world_tex_count = st.world_tex_count;
         out.upload_queue = st.upload_queue;
         out.loaded_cars = st.loaded_cars;
+        out.car_procedural_fallbacks = st.car_procedural_fallbacks;
         out.live_particles = st.live_particles;
         out.skid_segments = st.skid_segments;
         out.crowd_spectators = st.crowd_spectators;
@@ -1554,6 +1557,8 @@ class BridgeState {
         const uint32_t car_slot_idx = out.car_count;
         ShiftCarState& cs = out.cars[car_slot_idx];
         cs = {};
+        cs.bone_offset = 0u;
+        cs.bone_count = 0u;
         cs.stable_id = car_addr;
         cs.car_id = car_id_info.car_id;
         cs.is_player = is_player ? 1u : 0u;
@@ -1950,6 +1955,8 @@ class BridgeState {
     if (out.is_showroom && out.car_count == 0u && !obs_car.empty()) {
       ShiftCarState& cs = out.cars[0];
       cs = {};
+      cs.bone_offset = 0u;
+      cs.bone_count = 0u;
       cs.stable_id = 0x5549545241434Bull;
       cs.is_player = 1u;
       cs.fade_alpha = 1.0f;
@@ -2380,6 +2387,7 @@ class BridgeState {
       md.ribbon_name = init_ribbon.c_str();
       md.title_id = SHIFT_TITLE_FM3;
       md.game_id = "fm3";
+      md.tod_index = 0u;
       if (api_.mount_content(created, &md, err, sizeof(err)) != 0) {
         REXLOG_ERROR("ForzaTech FM3 mount_content failed: {}", err);
         api_.destroy(created);
@@ -2876,6 +2884,7 @@ class BridgeState {
       fd.jitter_uv_y = p.jitter_y / float(p.target.height);
     }
     fd.time_of_day_sec = p.snap.time_of_day_sec;
+    fd.tod_index = 0u;
     fd.real_time_sec = p.snap.real_time_sec;
     fd.dt_sec = p.snap.dt_sec;
     fd.is_paused = p.snap.is_paused ? 1u : 0u;
