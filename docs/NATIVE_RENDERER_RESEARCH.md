@@ -236,3 +236,54 @@ frame length).
 - **The census can come back worse than FH1's.** If FM3 re-records most of
   its lists every frame, a record-time translation pays every frame, and L1
   shrinks to the replay probes Pinyon already rejected.
+
+## Verified FM3 UC (`v0.0.0.8`) Native ForzaTech RE Findings
+
+Clean-room summary of retail FM3 Ultimate Collection findings used by Cobalt
+Shift and `shift-engine` (full addresses and tables live in
+`config/mod/fm3-symbols.toml`):
+
+- **Xenos 0-based `D3DRS_*` render states (`grid.fh1dump` + PPC audit):**
+  Indices `40/44/48` (Z), `56` (cull mode `0/2/6`), `60/64/72/76/80/84/88`
+  (blend, `80=BLENDOP`), `96/100/104` (alpha test), `108` (stencil), and `360`
+  (scissor) match FH1/FH2. Indices `208` and `308` are not `cull_mode` or
+  `blend_op`. `sub_827AFB10` (`RestoreD3DState`) restores constants, viewport,
+  and lights only; pass `D3DRS_*` come from the D3DXEffect techniques cached
+  by `sub_827AE110`.
+- **UI4 2x MSAA (`RB_SURFACE_INFO=0x14010500`):** In `grid.fh1dump`
+  (`#1838..#2017`), all 41 `VectorFont` draws and the `193x186` minimap
+  overlay render into a 2x MSAA target (`pitch=1280`). Switching Native's UI4
+  executor to `VK_SAMPLE_COUNT_2_BIT` with resolve lifted live FM3 `compare=5`
+  (with `--cobalt_ui4_passive_capture=true`) from `25.96/30.29 dB` to
+  `55.49 dB` UI (`74.83 dB` full, `SSIM 0.999997`, `IoU 0.99972`, `max=3 LSB`)
+  on the driving HUD/minimap and `56.26 dB` UI (`70.41 dB` full,
+  `SSIM 0.999998`, `IoU 0.99983`, `max=2 LSB`) on the Pause menu.
+- **Showroom wheel steer & cockpit assets:** `CCarPresentation` `vt[29]`
+  (`0x825910E8` -> `0x8258F250`) stores `steer_wheel_rad` at `pres+4640`, and
+  `vt[25]` (`0x821FC6C0`) stores wheel transforms at `pres+144+w*64`.
+  `ACU_66_ARX01b_08`'s `_cockpit.carbin` bundles its steering column inside
+  the `steering_wheel` part (`dz=0.3311 m`), while `carattribs.xml` gives
+  `DriverHandsSteeringWheelOverride=0.220000` (diameter). `FOR_Fiesta_09`
+  extracts cleanly at `tilt=24.94 deg`, `radius=0.1751 m`,
+  `Use10_2Animations=0`. `shaders_v11.fxobj` cockpit materials output `1.0x`
+  diffuse with zero `prt_vis` attenuation (`Normal.xml` `MinShadowValue=1.50`
+  for `cockpit_plastic`, `0.25` for bump plastic/leather/stitching).
+  `Apendages{Fabric,Piping,Logo,Suede}.fxobj` drive `DriverHands` with FXLite
+  float defaults and `Media/Cars/Driver/Driver.xds` (`512x512 DXT5`).
+  `AmalfiGP` `ANIM_FLAG_*` shaders swap `s0` (`FlagBumpSampler`) and `s1`
+  (`Diffuse_TextureSampler`).
+- **Retail audio (`FSB3`, `Tires.fev`, `CrownJewel.fev`):** `166/379` FM3
+  `.fsb` banks (including `FOR_Fiesta_09` `4N2_SVTF_Int.fsb`) use `FSB3`
+  (`ver=0x30001`). `Tires.fev` uses a unified single-event layout with
+  `TireVelocity` (m/s), `gameTire=1.0`, `kFm3TyreEventLevel=0.60`, and
+  `16/22.05/24 kHz` subsounds (requiring cubic resampling for 8–16 kHz).
+  `CrownJewel.fev` lives under `media/audio/tracks/<world>/` and uses
+  `"PreRace"` plus 2-layer opposite-panned `Track2D/W2D_AMBGen`. Live FM3
+  paired audio parity (`4060C8B3`) improved from `69.17%` to `76.36%`,
+  `|ΔLUFS| 2.26 -> 1.44 dB`, `min_env 0.339 -> 0.622`, and `max_oct 12.97 ->
+  5.68 dB` (passing `<= 6.0 dB`).
+- **Android Turnip GMEM default:** On Android with Native ForzaTech enabled
+  (`cobalt_native_renderer != "xenos"`), `src/cobalt_shift_app.h` now defaults
+  `android_gpu_driver_sysmem` to `"false"` unless explicitly overridden in
+  CLI/TOML, keeping Adreno on-chip GMEM tile binning enabled (matching
+  `horizon1-recomp`'s Odin 2 Portal 60 fps fix).

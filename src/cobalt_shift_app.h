@@ -36,6 +36,17 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
                     "Low-end preset for integrated GPUs: drop rendering work that changes the "
                     "image a little, for frame rate (docs/BASELINE.md, \"Low-end\")")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(cobalt_session_record, false, "Cobalt",
+                    "Enable Desktop self-serve playtest session recorder (paired 10s audio, "
+                    "missing/fallback ledgers, timeline, anomalies, F12/F11 bookmarks)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(cobalt_session_dir, "", "Cobalt",
+                      "Optional directory for playtest session artifacts "
+                      "(defaults to <user_root>/sessions/fm3_<timestamp>)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(cobalt_session_headless, false, "Cobalt",
+                    "Skip interactive quick-tag popup during scripted session-recorder tests")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 #include "pad_script.h"
 #include "scene_size.h"
@@ -43,6 +54,8 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
 #include "utility_drive.h"
 #include "crash_dump.h"
 #include "diagnostics.h"
+#include "diagnostics/session_overlay.h"
+#include "diagnostics/session_recorder.h"
 #include "fm3_render_test.h"
 #include "guest_native/guest_native.h"
 #include "native_audio/forzatech_audio_bridge.h"
@@ -50,7 +63,9 @@ REXCVAR_DEFINE_BOOL(cobalt_low_end, false, "Cobalt",
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/guest_output_renderer.h"
 #include "native_renderer/shader_capture.h"
+#include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
 #include "config/host_config.h"
+#include "ui/bug_report_capture.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
 #include "menu_hooks.h"
@@ -129,12 +144,27 @@ class CobaltShiftApp : public rex::ReXApp {
       cobalt::guest_native::RecordSummary();
     });
 
+    WireSessionRecorderCallbacks();
+    if (REXCVAR_GET(cobalt_session_record)) {
+      cobalt::diagnostics::SessionRecorder::Instance().Start(
+          REXCVAR_GET(cobalt_session_dir), user_data_root(), REXCVAR_GET(cobalt_session_headless),
+          28u, 10u);
+    }
+
     rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
                           [this] { ToggleSettingsMenu(); });
+    // Register Shift+F12 BEFORE plain F12: ShiftGlue's BindMatches only checks Shift
+    // when listed, and ProcessKeyEvent stops at the first matching entry.
+    rex::ui::RegisterBind("bind_deep_bookmark", "Shift+F12",
+                          "Capture deep RE bookmark (manifest + depth + paired 10s audio)",
+                          [this] { TriggerQuickBookmark(/*deep=*/true); });
     rex::ui::RegisterBind("bind_dual_capture", "F12",
-                          "Capture synchronized Xenos vs Native dual-frame comparison", [this] {
-                            TriggerDualCapture();
+                          "Capture synchronized Xenos vs Native bookmark / bug report", [this] {
+                            TriggerQuickBookmark(/*deep=*/false);
                           });
+    rex::ui::RegisterBind("bind_audio_bookmark", "F11",
+                          "Capture 10s paired Native + Xenos audio-only clip",
+                          [this] { TriggerAudioBookmark(); });
     // The main menu's PC SETTINGS row (src/menu_hooks.cpp) opens the same
     // menu; it runs on a guest thread, so post it to the UI thread.
     cobalt::menu_hooks::SetSettingsHandler([this] {
@@ -157,7 +187,31 @@ class CobaltShiftApp : public rex::ReXApp {
     }
   }
 
+  void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
+    cobalt::diagnostics::SessionOverlayActions actions{};
+    actions.trigger_quick_bookmark = [this] { TriggerQuickBookmark(/*deep=*/false); };
+    actions.trigger_deep_bookmark = [this] { TriggerQuickBookmark(/*deep=*/true); };
+    actions.trigger_audio_clip = [this] { TriggerAudioBookmark(); };
+    actions.toggle_recording = [this](bool start) {
+      if (start) {
+        cobalt::diagnostics::SessionRecorder::Instance().Start(
+            REXCVAR_GET(cobalt_session_dir), user_data_root(),
+            REXCVAR_GET(cobalt_session_headless), 28u, 10u);
+      } else {
+        cobalt::diagnostics::SessionRecorder::Instance().Stop();
+      }
+    };
+    actions.acquire_input_capture = [this] { AcquireGuestInputCapture(); };
+    actions.release_input_capture = [this] { ReleaseGuestInputCapture(); };
+    actions.input_system =
+        runtime() ? static_cast<rex::input::InputSystem*>(runtime()->input_system()) : nullptr;
+    cobalt::diagnostics::AttachSessionOverlay(drawer, std::move(actions));
+  }
+
   void OnShutdown() override {
+    cobalt::diagnostics::DetachSessionOverlay();
+    cobalt::ui::WaitForBugReportCapture();
+    cobalt::diagnostics::SessionRecorder::Instance().Stop();
     cobalt::fm3_render_test::Stop();
     cobalt::guest_native::RecordSummary();
     cobalt::native_audio::forzatech_audio_bridge::Uninstall();
@@ -165,6 +219,8 @@ class CobaltShiftApp : public rex::ReXApp {
     cobalt::native_renderer::forzatech_bridge::Uninstall(graphics);
     cobalt::native_renderer::UninstallShaderCapture(graphics);
     cobalt::native_renderer::UninstallGuestOutputRenderer(graphics);
+    rex::ui::UnregisterBind("bind_audio_bookmark");
+    rex::ui::UnregisterBind("bind_deep_bookmark");
     rex::ui::UnregisterBind("bind_dual_capture");
     rex::ui::UnregisterBind("bind_game_menu");
     cobalt::menu_hooks::SetSettingsHandler(nullptr);
@@ -294,6 +350,18 @@ class CobaltShiftApp : public rex::ReXApp {
         if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
           rex::cvar::SetFlagByName(name, value);
         }
+      }
+      // Native ForzaTech on Adreno (Turnip): disable TU_DEBUG=sysmem so on-chip
+      // GMEM tile binning stays enabled (matching horizon1-recomp's Odin 2
+      // Portal fix: ~3x faster scene pass GPU time, eliminating
+      // VK_SUBOPTIMAL_KHR stalls). Keep TU_DEBUG=sysmem available for explicit
+      // xenos mode or user TOML/CLI overrides.
+      if (rex::cvar::GetFlagByName("cobalt_native_renderer") != "xenos" &&
+          rex::cvar::GetFlagSource("android_gpu_driver_sysmem") == rex::cvar::Source::kDefault &&
+          (!host_config_ || !host_config_->Get("android_gpu_driver_sysmem").has_value())) {
+        rex::cvar::SetFlagByName("android_gpu_driver_sysmem", "false");
+        REXLOG_INFO(
+            "Native ForzaTech Android: android_gpu_driver_sysmem=false (GMEM tiling enabled)");
       }
     }
 #endif
@@ -444,41 +512,162 @@ class CobaltShiftApp : public rex::ReXApp {
     return graphics ? graphics->presenter() : nullptr;
   }
 
-  void TriggerDualCapture() {
-    std::string reason;
-    if (!cobalt::native_renderer::forzatech_bridge::BeginDualCapture(&reason)) {
-      REXLOG_WARN("F12 DualCapture skipped: {}", reason);
+  void WireSessionRecorderCallbacks() {
+    namespace fb = cobalt::native_renderer::forzatech_bridge;
+    namespace ab = cobalt::native_audio::forzatech_audio_bridge;
+    cobalt::diagnostics::SessionHostCallbacks cbs{};
+    cbs.set_render_recording = [](bool en) { fb::SetSessionRecordingEnabled(en); };
+    cbs.set_audio_recording = [](bool en) { ab::SetSessionRecordingEnabled(en); };
+    cbs.set_xenos_audio_tap = [](bool en) { cobalt::guest_native::SetXenosAudioTapEnabled(en); };
+    cbs.drain_render_missing = [](std::vector<cobalt::diagnostics::MissingLedgerRow>& out) {
+      std::vector<fb::SessionMissingEvent> evs;
+      fb::DrainSessionMissingEvents(evs, 256u);
+      for (const auto& e : evs) {
+        cobalt::diagnostics::MissingLedgerRow r{};
+        r.domain = "render";
+        r.category = e.category;
+        r.count = e.count;
+        r.first_frame = e.first_frame;
+        r.last_frame = e.last_frame;
+        r.car_id = e.car_id;
+        std::memcpy(r.world_pos, e.world_pos, sizeof(r.world_pos));
+        r.key = e.key;
+        r.detail = e.detail;
+        out.push_back(std::move(r));
+      }
+    };
+    cbs.drain_audio_missing = [](std::vector<cobalt::diagnostics::MissingLedgerRow>& out) {
+      std::vector<ab::AudioSessionMissingEvent> evs;
+      ab::DrainSessionMissingEvents(evs, 256u);
+      for (const auto& e : evs) {
+        cobalt::diagnostics::MissingLedgerRow r{};
+        r.domain = "audio";
+        r.category = e.category;
+        r.count = e.count;
+        r.first_frame = e.first_frame;
+        r.last_frame = e.last_frame;
+        r.car_id = e.car_id;
+        std::memcpy(r.world_pos, e.world_pos, sizeof(r.world_pos));
+        r.key = e.key;
+        r.detail = e.detail;
+        out.push_back(std::move(r));
+      }
+    };
+    cbs.copy_native_pcm = [](std::vector<float>& out, uint32_t max_frames, uint32_t* out_sr) {
+      return ab::CopyRecentNativePcm(out, max_frames, out_sr);
+    };
+    cbs.copy_xenos_pcm = [](std::vector<float>& out, uint32_t max_frames, uint32_t* out_sr) {
+      out.resize(size_t(max_frames) * 2u, 0.0f);
+      const uint32_t n = cobalt::guest_native::CopyRecentXenosPcm(out.data(), max_frames, out_sr);
+      out.resize(size_t(n) * 2u);
+      return n;
+    };
+    cbs.sample_timeline = [](uint32_t& out_proc_fb,
+                             uint32_t& out_white) -> cobalt::diagnostics::TimelineSample {
+      fb::BookmarkContextSnapshot ctx{};
+      fb::GetBookmarkContextSnapshot(ctx);
+      out_proc_fb = ctx.car_procedural_fallbacks;
+      out_white = 0u;
+      cobalt::diagnostics::TimelineSample row{};
+      row.frame_seq = ctx.frame_seq;
+      row.world = ctx.world_name;
+      row.car = ctx.car_media;
+      row.camera_mode = ctx.camera_mode;
+      row.tod_hours = ctx.tod_hours;
+      row.frame_ms = ctx.gpu_frame_ms;
+      row.fps = (ctx.gpu_frame_ms > 0.01f) ? (1000.0f / ctx.gpu_frame_ms) : 0.0f;
+      row.gpu_ms = ctx.gpu_frame_ms;
+      row.vram_mb = ctx.vram_mb;
+      row.upload_queue = ctx.upload_queue;
+      row.renderer = ctx.renderer;
+      row.gameplay_3d = ctx.gameplay_3d;
+      row.unexpected_xenos_fallback = ctx.unexpected_xenos_fallback;
+      row.fallback_reason = ctx.fallback_reason;
+      std::memcpy(row.world_pos, ctx.world_pos, sizeof(row.world_pos));
+      return row;
+    };
+    cbs.sample_audio_state = []() -> cobalt::diagnostics::AudioStateSnapshot {
+      ab::AudioDebugUiSnapshot dbg{};
+      ab::GetAudioDebugUiSnapshot(dbg);
+      ab::RadioHudSnapshot rad{};
+      (void)ab::GetRadioHudSnapshot(rad);
+      cobalt::diagnostics::AudioStateSnapshot st{};
+      st.ready = dbg.ready;
+      st.active = dbg.active;
+      st.blocks_rendered = dbg.blocks_rendered;
+      st.peak = dbg.peak;
+      st.avg_block_ms = dbg.avg_block_ms;
+      st.radio_off = rad.off;
+      st.active_car = dbg.active_car;
+      st.now_playing = dbg.now_playing;
+      st.station_name = rad.station_name;
+      st.track = rad.track;
+      st.artist = rad.artist;
+      return st;
+    };
+    cbs.sample_ui4_json = []() -> std::string {
+      auto& ui4 = cobalt::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+      return "{\"elided\":" + std::to_string(ui4.xenos_ui4_draws_elided()) +
+             ",\"submitted\":" + std::to_string(ui4.xenos_ui4_draws_submitted()) + "}\n";
+    };
+    cbs.sample_replay_breadcrumb_json = []() -> std::string {
+      fb::BookmarkContextSnapshot ctx{};
+      fb::GetBookmarkContextSnapshot(ctx);
+      return "{\"world\":\"" + cobalt::diagnostics::EscapeJsonString(ctx.world_name) +
+             "\",\"car\":\"" + cobalt::diagnostics::EscapeJsonString(ctx.car_media) +
+             "\",\"frame_seq\":" + std::to_string(ctx.frame_seq) + "}\n";
+    };
+    cobalt::diagnostics::SessionRecorder::Instance().SetCallbacks(std::move(cbs));
+  }
+
+  void TriggerQuickBookmark(bool deep) {
+    auto& rec = cobalt::diagnostics::SessionRecorder::Instance();
+    if (!rec.IsRecording()) {
+      cobalt::ui::CaptureBugReportPair(presenter(), user_data_root(), {}, deep, {});
       return;
     }
-    std::thread([this]() {
-      cobalt::native_renderer::forzatech_bridge::DualCaptureMeta meta{};
-      if (cobalt::native_renderer::forzatech_bridge::WaitForDualCaptureReady(meta, 5000u)) {
-        REXLOG_INFO("F12 DualCapture ready: frame={} world={} car={} {}x{}",
-                    meta.frame_seq, meta.world_name, meta.car_media_name, meta.width, meta.height);
-        if (auto* p = presenter()) {
-          rex::ui::RawImage img;
-          if (p->CaptureGuestOutput(img) && img.width > 0 && img.height > 0) {
-            std::error_code ec;
-            const auto out_dir = user_data_root() / "captures";
-            std::filesystem::create_directories(out_dir, ec);
-            const auto out_path =
-                out_dir / ("dual_f" + std::to_string(meta.frame_seq) + ".ppm");
-            std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
-            ofs << "P6\n" << img.width << ' ' << img.height << "\n255\n";
-            for (uint32_t y = 0; y < img.height; ++y) {
-              const uint8_t* row = img.data.data() + size_t(y) * img.stride;
-              for (uint32_t x = 0; x < img.width; ++x) {
-                ofs.write(reinterpret_cast<const char*>(row + size_t(x) * 4u), 3);
-              }
-            }
-            REXLOG_INFO("F12 DualCapture saved: {}", out_path.string());
-          }
-        }
-      } else {
-        REXLOG_WARN("F12 DualCapture timed out waiting for synchronized frame");
-      }
-      cobalt::native_renderer::forzatech_bridge::EndDualCapture();
-    }).detach();
+    cobalt::native_renderer::forzatech_bridge::BookmarkContextSnapshot ctx{};
+    cobalt::native_renderer::forzatech_bridge::GetBookmarkContextSnapshot(ctx);
+    cobalt::diagnostics::BookmarkMeta meta{};
+    meta.frame_seq = ctx.frame_seq;
+    meta.world = ctx.world_name;
+    meta.car = ctx.car_media;
+    meta.tags = {"general"};
+    meta.deep = deep;
+    meta.audio_only = false;
+    std::string bm_id;
+    const auto bm_dir = rec.CreateBookmarkPacket(meta, &bm_id);
+    if (bm_dir.empty()) return;
+    cobalt::ui::CaptureBugReportPair(
+        presenter(), user_data_root(), bm_dir, deep, bm_id,
+        [bm_id, bm_dir, deep](bool /*ok*/, const std::filesystem::path& /*dir*/,
+                              const std::string& /*id*/, const std::string& /*detail*/) {
+          // Open Quick Tag Popup ONLY after frame + audio + manifests are snapped!
+          cobalt::diagnostics::SessionRecorder::Instance().QueueQuickTagPopup(bm_id, bm_dir, deep,
+                                                                              /*audio_only=*/false);
+        });
+  }
+
+  void TriggerAudioBookmark() {
+    auto& rec = cobalt::diagnostics::SessionRecorder::Instance();
+    if (!rec.IsRecording()) {
+      rec.Start(REXCVAR_GET(cobalt_session_dir), user_data_root(),
+                REXCVAR_GET(cobalt_session_headless), 28u, 10u);
+    }
+    cobalt::native_renderer::forzatech_bridge::BookmarkContextSnapshot ctx{};
+    cobalt::native_renderer::forzatech_bridge::GetBookmarkContextSnapshot(ctx);
+    cobalt::diagnostics::BookmarkMeta meta{};
+    meta.frame_seq = ctx.frame_seq;
+    meta.world = ctx.world_name;
+    meta.car = ctx.car_media;
+    meta.tags = {"audio"};
+    meta.deep = false;
+    meta.audio_only = true;
+    std::string bm_id;
+    const auto bm_dir = rec.CreateBookmarkPacket(meta, &bm_id);
+    if (!bm_dir.empty()) {
+      rec.QueueQuickTagPopup(bm_id, bm_dir, /*deep=*/false, /*audio_only=*/true);
+    }
   }
 
   void ToggleSettingsMenu() {

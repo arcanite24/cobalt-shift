@@ -404,4 +404,26 @@ inline uint32_t ComputeFm3AudioUpdateInterval(uint32_t cmd_idx, bool native_audi
   return n;
 }
 
+// Returns true iff a dynamic library candidate path should be attempted by dlopen/LoadLibrary.
+// Bare sonames (e.g. "libshift_forzatech_render.so" on Android) are ALWAYS accepted even when
+// filesystem::exists() would return false; absolute paths are accepted only when present on disk.
+inline bool ShouldAcceptLibraryPath(const std::filesystem::path& path, bool file_exists) {
+  if (path.empty()) return false;
+  if (path.is_absolute() && !file_exists) return false;
+  return true;
+}
+
+// Validates the promoted desktop defaults contract (native renderer, Stage 4 bypass, native FMV,
+// Retail Pure preset 4, 100% scale, 300ms graphics debounce, and required readback exemptions).
+inline bool ValidateFm3DesktopDefaults(const Fm3PlatformDefaults& d) {
+  return std::string_view(d.native_renderer) == "native" &&
+         d.bypass_stage == 4u &&
+         d.quality_preset == kDefaultQualityPreset &&
+         d.render_scale_pct == 100u &&
+         d.native_fmv &&
+         d.preset_debounce_ns == kGraphicsDebounceNs &&
+         ValidateFm3ReadbackExemptions(kDefaultReadbackResolveSizes,
+                                       kDefaultReadbackEnclosingSizes);
+}
+
 }  // namespace cobalt::native_renderer::forzatech_bridge::fm3_c8_promotion

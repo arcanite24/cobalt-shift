@@ -27,6 +27,7 @@ input 2400 1000 0 0 0 0 0 0
 input 2412 0000 0 0 0 0 0 0
 
 wait 2500 4500 freeroam
+audiocapture 2520
 # 1. Full throttle launch up to speed into the Turn 1 approach
 input 2660 0000 0 255 0 0 0 0
 # 2. Hard full-lock handbrake (A=0x1000) + brake (LT=255) slide on asphalt -> TireSmoke + skidmarks

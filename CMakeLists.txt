@@ -79,11 +79,16 @@ endif()
 set(COBALT_SHIFT_SOURCES
     src/main.cpp
     src/diagnostics.cpp
+    src/diagnostics/session_overlay.cpp
+    src/diagnostics/session_recorder.cpp
     src/fm3_render_test.cpp
     src/native_renderer/guest_output_renderer.cpp
     src/native_renderer/shader_capture.cpp
     src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
     src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
+    src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
+    src/native_renderer/ui4_bridge/ui4_command_recorder.cpp
+    src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp
     src/native_audio/forzatech_audio_bridge.cpp
     src/guest_native/guest_native.cpp
     src/guest_native/crt_math.cpp
@@ -93,6 +98,7 @@ set(COBALT_SHIFT_SOURCES
     src/guest_native/audio_update.cpp
     src/guest_native/voice_chat.cpp
     src/guest_native/ui_update.cpp
+    src/guest_native/ui4_passive_ppc_hooks.cpp
     src/guest_native/scene_cull.cpp
     src/utility_drive.cpp
     src/disc2_content.cpp
@@ -112,6 +118,8 @@ set(COBALT_SHIFT_SOURCES
     src/frame_count.cpp
     src/menu_hooks.cpp
     src/config/host_config.cpp
+    src/ui/bug_report_capture.cpp
+    src/ui/png_writer.cpp
     src/ui/settings_menu.cpp
     src/ui/hostui/bitmap_font.cpp
     src/ui/hostui/fh1_archive.cpp

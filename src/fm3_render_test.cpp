@@ -41,6 +41,7 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 
 REXCVAR_DEFINE_STRING(fm3_render_test_script, "", "Cobalt Shift",
                       "Path to a deterministic .fm3test render-test script")
@@ -172,6 +173,9 @@ struct TestState {
   uint64_t wait_start_file_opens = 0;
   std::atomic<uint32_t> game_mode{0};
   std::vector<Capture> captures;
+  uint64_t audio_capture_frame = 0;
+  uint64_t audio_capture_armed_frame = 0;
+  bool audio_capture_armed = false;
   uint64_t stop_frame = 0;
   uint32_t clock_hz = 0;
   std::atomic<uint64_t> frame{0};
@@ -429,6 +433,16 @@ void LoadScript(const std::filesystem::path& path) {
       }
       g_test.captures.push_back(std::move(capture));
       previous_capture_frame = g_test.captures.back().frame;
+    } else if (command == "audiocapture") {
+      std::string frame, extra;
+      if (!(row >> frame) || row >> extra || g_test.audio_capture_frame) {
+        Fail("script_audiocapture_columns");
+      }
+      g_test.audio_capture_frame = ParseUnsigned(frame, 10, "audiocapture_frame");
+      if (g_test.audio_capture_frame == 0) {
+        Fail("script_audiocapture_frame");
+      }
+      guest_native::SetAudioDumpWavArmed(false);
     } else if (command == "stop") {
       std::string frame, extra;
       if (!(row >> frame) || row >> extra || g_test.stop_frame) {
@@ -828,6 +842,15 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
   const uint64_t sequence = frame;
   if (g_test.stopping) return false;
   g_test.frame.store(frame, std::memory_order_release);
+  if (g_test.audio_capture_frame > 0 && !g_test.audio_capture_armed &&
+      frame >= g_test.audio_capture_frame) {
+    g_test.audio_capture_armed = true;
+    g_test.audio_capture_armed_frame = frame;
+    guest_native::SetAudioDumpWavArmed(true);
+    diagnostics::RecordEvent("fm3.render_test.audiocapture",
+                             {{"frame", std::to_string(frame)},
+                              {"output_frame", std::to_string(context.frame_sequence)}});
+  }
   while (g_test.next_host_key < g_test.host_keys.size() &&
          frame >= g_test.host_keys[g_test.next_host_key].frame) {
     const HostKeyStep step = g_test.host_keys[g_test.next_host_key++];
@@ -964,6 +987,12 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
         int64_t(capture.frame), int64_t(context.frame_sequence));
     capture.trigger_elapsed_us = uint64_t(
         std::chrono::duration_cast<std::chrono::microseconds>(now - g_test.clock_origin).count());
+    const std::string cap_name = capture.name;
+    const bool is_burst_cap = (cap_name.find("burst") != std::string::npos);
+    if (!is_burst_cap &&
+        cobalt::native_renderer::forzatech_bridge::IsParityBundleConfigured()) {
+      cobalt::native_renderer::forzatech_bridge::RequestNamedParityBundle(cap_name);
+    }
     g_test.capture_complete = false;
     g_test.capture_pending = true;
     g_test.condition.notify_all();
@@ -971,7 +1000,20 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
   }
   if ((g_test.clock_hz ? frame >= g_test.stop_frame : sequence >= g_test.stop_frame + 1) &&
       g_test.next_capture == g_test.captures.size() && !g_test.stopping) {
+    // Allow up to 8 extra frames for any armed Paired Parity Bundle to finish writing cleanly.
+    const bool bundle_pending =
+        cobalt::native_renderer::forzatech_bridge::HasPendingParityBundle() &&
+        (frame < g_test.stop_frame + 8);
+    if (bundle_pending) {
+      return false;
+    }
     g_test.stopping = true;
+    if (g_test.audio_capture_armed && g_test.clock_hz > 0 &&
+        frame >= g_test.audio_capture_armed_frame) {
+      const uint64_t expected_pcm =
+          (frame - g_test.audio_capture_armed_frame) * 48000ull / g_test.clock_hz;
+      guest_native::SetAudioDumpExpectedFrames(expected_pcm);
+    }
     guest_native::RecordSummary();
     diagnostics::RecordEvent(
         "fm3.render_test.complete",

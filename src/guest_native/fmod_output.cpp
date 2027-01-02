@@ -11,18 +11,21 @@
 
 #include "guest_native/guest_native.h"
 #include "diagnostics.h"
+#include "diagnostics/session_recorder.h"
 #include "native_audio/fm3_audio_c7.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -62,6 +65,17 @@ std::ofstream g_wav_file;
 std::string g_wav_path;
 uint32_t g_wav_data_bytes = 0u;
 bool g_wav_finalized = false;
+std::atomic<bool> g_wav_armed{true};
+std::atomic<uint64_t> g_wav_discarded_blocks{0u};
+std::atomic<uint64_t> g_wav_expected_frames{0u};
+std::chrono::steady_clock::time_point g_wav_last_block_tp{};
+uint64_t g_wav_max_block_gap_us = 0u;
+uint64_t g_wav_stall_gaps_gt50ms = 0u;
+std::atomic<bool> g_fmod_last_block_native{false};
+std::atomic<bool> g_xenos_tap_enabled{false};
+std::mutex g_xenos_tap_init_mutex;
+std::atomic<cobalt::diagnostics::LockFreeStereoPcmRing*> g_xenos_tap_ring{nullptr};
+std::unique_ptr<cobalt::diagnostics::LockFreeStereoPcmRing> g_xenos_tap_storage;
 cobalt::native_audio::fm3_audio_c7::Fm3AudioSanityAccumulator g_audio_sanity{};
 
 void WriteLe16(uint8_t* dst, uint16_t v) {
@@ -101,26 +115,48 @@ void CloseWavDumpLocked() {
   g_wav_file.flush();
   g_wav_file.close();
   const auto sum = g_audio_sanity.Summarize();
+  const uint64_t expected_frames = g_wav_expected_frames.load(std::memory_order_acquire);
+  const int64_t dur_delta_ms = cobalt::native_audio::fm3_audio_c7::ComputeAudioDumpDurationDeltaMs(
+      sum.total_frames, expected_frames, 48000u);
+  const bool dur_aligned = cobalt::native_audio::fm3_audio_c7::IsAudioDumpAligned(
+      sum.total_frames, expected_frames, 48000u, 50u);
+  const double max_gap_ms = static_cast<double>(g_wav_max_block_gap_us) / 1000.0;
   REXLOG_INFO(
-      "Cobalt audio WAV dump finalized '{}': frames={} rms={:.2f}dBFS peak={:.2f}dBFS "
-      "approx_lufs={:.2f} clipped={} ({:.4f}%) native_blks={} vo_blks={} sane={}",
-      g_wav_path, static_cast<unsigned long long>(sum.total_frames), sum.rms_dbfs, sum.peak_dbfs,
-      sum.approx_lufs, static_cast<unsigned long long>(sum.clipped_samples),
-      sum.clipped_ratio * 100.0f, static_cast<unsigned long long>(sum.native_active_blocks),
-      static_cast<unsigned long long>(sum.guest_vo_blocks), sum.sane ? "PASS" : "FAIL");
+      "Cobalt audio WAV dump finalized '{}': frames={} expected={} delta_ms={} aligned={} "
+      "max_gap_ms={:.2f} stall_gaps={} rms={:.2f}dBFS peak={:.2f}dBFS "
+      "approx_lufs={:.2f} clipped={} ({:.4f}%) native_blks={} vo_blks={} discarded_blks={} sane={}",
+      g_wav_path, static_cast<unsigned long long>(sum.total_frames),
+      static_cast<unsigned long long>(expected_frames), static_cast<long long>(dur_delta_ms),
+      dur_aligned ? "1" : "0", max_gap_ms, static_cast<unsigned long long>(g_wav_stall_gaps_gt50ms),
+      sum.rms_dbfs, sum.peak_dbfs, sum.approx_lufs,
+      static_cast<unsigned long long>(sum.clipped_samples), sum.clipped_ratio * 100.0f,
+      static_cast<unsigned long long>(sum.native_active_blocks),
+      static_cast<unsigned long long>(sum.guest_vo_blocks),
+      static_cast<unsigned long long>(g_wav_discarded_blocks.load(std::memory_order_relaxed)),
+      sum.sane ? "PASS" : "FAIL");
   diagnostics::RecordEvent(
       "audio.sanity_summary",
       {{"wav_path", g_wav_path},
        {"total_frames", std::to_string(sum.total_frames)},
+       {"expected_frames", std::to_string(expected_frames)},
+       {"duration_delta_ms", std::to_string(dur_delta_ms)},
+       {"duration_aligned", dur_aligned ? "1" : "0"},
+       {"max_block_gap_ms", std::to_string(max_gap_ms)},
+       {"stall_gaps_gt50ms", std::to_string(g_wav_stall_gaps_gt50ms)},
        {"rms_dbfs", std::to_string(sum.rms_dbfs)},
        {"peak_dbfs", std::to_string(sum.peak_dbfs)},
        {"approx_lufs", std::to_string(sum.approx_lufs)},
        {"clipped_samples", std::to_string(sum.clipped_samples)},
        {"native_active_blocks", std::to_string(sum.native_active_blocks)},
        {"guest_vo_blocks", std::to_string(sum.guest_vo_blocks)},
+       {"discarded_blocks",
+        std::to_string(g_wav_discarded_blocks.load(std::memory_order_relaxed))},
        {"sane", sum.sane ? "1" : "0"}});
   g_wav_path.clear();
   g_wav_data_bytes = 0u;
+  g_wav_last_block_tp = {};
+  g_wav_max_block_gap_us = 0u;
+  g_wav_stall_gaps_gt50ms = 0u;
   g_audio_sanity.Reset();
 }
 
@@ -133,7 +169,10 @@ void RecordPostMixStereoIfDumping(const float* post_lr, uint32_t frames, bool na
     return;
   }
   std::lock_guard lock(g_wav_mutex);
-  if (g_wav_finalized) return;
+  if (!cobalt::native_audio::fm3_audio_c7::ShouldWriteAudioDumpBlock(
+          /*want_wav=*/true, g_wav_armed.load(std::memory_order_acquire), g_wav_finalized)) {
+    return;
+  }
   if (want_path != g_wav_path) {
     CloseWavDumpLocked();
     std::error_code ec;
@@ -147,6 +186,15 @@ void RecordPostMixStereoIfDumping(const float* post_lr, uint32_t frames, bool na
     WriteWavHeader(g_wav_file, 0u);
   }
   if (!g_wav_file.is_open()) return;
+  const auto blk_now = std::chrono::steady_clock::now();
+  if (g_wav_last_block_tp != std::chrono::steady_clock::time_point{}) {
+    const uint64_t gap_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(blk_now - g_wav_last_block_tp)
+            .count());
+    if (gap_us > g_wav_max_block_gap_us) g_wav_max_block_gap_us = gap_us;
+    if (gap_us > 50000u) ++g_wav_stall_gaps_gt50ms;
+  }
+  g_wav_last_block_tp = blk_now;
   g_audio_sanity.ObserveStereoBlock(post_lr, frames, native_active, vo_active);
   std::array<int16_t, 512> pcm16{};
   const uint32_t count = std::min<uint32_t>(frames * 2u, static_cast<uint32_t>(pcm16.size()));
@@ -186,7 +234,9 @@ bool NativeFmodOutputInject(PPCContext& ctx, uint8_t* base) {
   const bool want_fmv = g_fmv_active.load(std::memory_order_acquire);
   const bool want_eng = g_native_audio_active.load(std::memory_order_acquire);
   const bool want_wav = !REXCVAR_GET(cobalt_audio_dump_wav).empty();
-  if (!want_fmv && !want_eng && g_native_mix_fade <= 0.0001f && !want_wav) {
+  const bool want_tap = g_xenos_tap_enabled.load(std::memory_order_acquire);
+  if (!want_fmv && !want_eng && g_native_mix_fade <= 0.0001f && !want_wav && !want_tap) {
+    g_fmod_last_block_native.store(false, std::memory_order_release);
     g_vo_energy_tracker.Reset();
     g_guest_vo_speech_active.store(false, std::memory_order_release);
     return false;
@@ -214,11 +264,13 @@ bool NativeFmodOutputInject(PPCContext& ctx, uint8_t* base) {
   }
   const float target_fade = (has_eng || has_fmv) ? 1.0f : 0.0f;
   const float step = (target_fade > g_native_mix_fade) ? (1.0f / 512.0f) : (-1.0f / 512.0f);
-  // Slice C7: Use destructive crossfade ONLY when native FMV owns audio output. When native
-  // driving audio is active, FM3 guest driving/music categories (+0x400..+0x42C on CAudioEngine)
-  // are selectively zeroed while UI4/3-2-1/Rewind/VO stay at 100%, so we mix additively onto
-  // FL/FR and preserve all 6 guest channels untouched.
-  const bool replace_guest_all = has_fmv;
+  // Slice C7: When native driving audio is active without the shadow Xenos tap,
+  // FM3 guest driving/music categories (+0x400..+0x42C on CAudioEngine) are
+  // selectively zeroed while UI4/3-2-1/Rewind/VO stay at 100%, so we mix
+  // additively. When the session-recorder Xenos tap is enabled, guest FMOD runs
+  // unmuted in shadow mode, so we replace speaker output with pure Native PCM
+  // while tapping full-mix pre_guest_6ch FL/FR into the 10 s ringbuffer.
+  const bool replace_guest_all = has_fmv || (want_tap && has_eng);
   const bool do_inject = want_fmv || want_eng || (g_native_mix_fade > 0.0001f);
   for (int i = 0; i < kFrames; ++i) {
     const uint32_t frame_base = buf_addr + uint32_t(i) * 24u;
@@ -250,8 +302,25 @@ bool NativeFmodOutputInject(PPCContext& ctx, uint8_t* base) {
       g_vo_energy_tracker.ObservePreMix6ChBlock(pre_guest_6ch.data(), kFrames, vo_passthrough);
   g_guest_vo_speech_active.store(vo_speech, std::memory_order_release);
 
+  g_fmod_last_block_native.store(has_eng || has_fmv, std::memory_order_release);
+
+  if (want_tap) {
+    if (auto* ring = g_xenos_tap_ring.load(std::memory_order_acquire)) {
+      std::array<float, kFrames * 2> guest_lr{};
+      for (int i = 0; i < kFrames; ++i) {
+        guest_lr[size_t(i) * 2u + 0u] = pre_guest_6ch[size_t(i) * 6u + 0u];
+        guest_lr[size_t(i) * 2u + 1u] = pre_guest_6ch[size_t(i) * 6u + 1u];
+      }
+      ring->Push(guest_lr.data(), kFrames);
+    }
+  }
+
   if (want_wav) {
-    RecordPostMixStereoIfDumping(post_mix_lr.data(), kFrames, has_eng || has_fmv, vo_speech);
+    if (g_wav_armed.load(std::memory_order_acquire)) {
+      RecordPostMixStereoIfDumping(post_mix_lr.data(), kFrames, has_eng || has_fmv, vo_speech);
+    } else {
+      g_wav_discarded_blocks.fetch_add(1u, std::memory_order_relaxed);
+    }
   }
   return false;  // Let the original de-interleave and submit to XAudio1.
 }
@@ -307,6 +376,47 @@ bool IsGuestVoPassthroughActive() {
 
 bool IsGuestVoSpeechEnergyActive() {
   return g_guest_vo_speech_active.load(std::memory_order_acquire);
+}
+
+void SetAudioDumpWavArmed(bool armed) {
+  g_wav_armed.store(armed, std::memory_order_release);
+}
+
+bool IsAudioDumpWavArmed() {
+  return g_wav_armed.load(std::memory_order_acquire);
+}
+
+void SetAudioDumpExpectedFrames(uint64_t expected_frames) {
+  g_wav_expected_frames.store(expected_frames, std::memory_order_release);
+}
+
+bool IsFmodOutputLastNative() {
+  return g_fmod_last_block_native.load(std::memory_order_acquire);
+}
+
+void SetXenosAudioTapEnabled(bool enabled) {
+  if (enabled) {
+    std::lock_guard lock(g_xenos_tap_init_mutex);
+    if (!g_xenos_tap_storage) {
+      g_xenos_tap_storage = std::make_unique<cobalt::diagnostics::LockFreeStereoPcmRing>(
+          cobalt::diagnostics::LockFreeStereoPcmRing::kDefaultCapacityFrames);
+      g_xenos_tap_storage->set_sample_rate(48000u);
+    }
+    g_xenos_tap_ring.store(g_xenos_tap_storage.get(), std::memory_order_release);
+  }
+  g_xenos_tap_enabled.store(enabled, std::memory_order_release);
+}
+
+bool IsXenosAudioTapEnabled() { return g_xenos_tap_enabled.load(std::memory_order_acquire); }
+
+uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
+                            uint32_t* out_sample_rate) {
+  auto* ring = g_xenos_tap_ring.load(std::memory_order_acquire);
+  if (!ring) {
+    if (out_sample_rate) *out_sample_rate = 48000u;
+    return 0u;
+  }
+  return ring->CopyRecent(out_interleaved_lr, max_frames, out_sample_rate);
 }
 
 void FlushAudioDumpWav() {

@@ -56,6 +56,7 @@ struct DrivingAudioInput {
   bool is_rewinding = false;
   bool in_race = false;
   bool pre_event = false;
+  bool countdown_active = false;
   bool vo_ducking = false;
   bool is_cockpit = false;
   uint8_t camera_view = 0;  // 0=Follow, 1=Cockpit, 2=Hood, 3=Bumper
@@ -76,6 +77,8 @@ struct DrivingAudioInput {
   double idle_rpm = 850.0;
   double redline_rpm = 7000.0;
   double throttle = 0.0;
+  float engine_torque = 0.0f;  // Verified ICarDynamics+396 [-1..1] (PosTorque/NegTorque)
+  bool has_engine_torque = false;
   double speed_mps = 0.0;
   int32_t gear = 1;
   bool shifting = false;
@@ -154,5 +157,22 @@ void PressRadioFromUi(int dir);
 
 bool IsReady();
 bool IsActive();
+
+struct AudioSessionMissingEvent {
+  uint32_t category = 0u;
+  uint32_t count = 0u;
+  uint64_t first_frame = 0u;
+  uint64_t last_frame = 0u;
+  int32_t car_id = 0;
+  float world_pos[3]{};
+  char key[128]{};
+  char detail[128]{};
+};
+
+void SetSessionRecordingEnabled(bool enabled);
+uint32_t CopyRecentNativePcm(std::vector<float>& out_interleaved_lr, uint32_t max_frames,
+                             uint32_t* out_sample_rate = nullptr);
+uint32_t DrainSessionMissingEvents(std::vector<AudioSessionMissingEvent>& out_events,
+                                   uint32_t max_events = 256u);
 
 }  // namespace cobalt::native_audio::forzatech_audio_bridge

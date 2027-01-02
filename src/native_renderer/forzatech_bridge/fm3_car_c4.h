@@ -29,13 +29,21 @@ inline constexpr uint32_t kCarMediaName = 11892u;          // 0x2E74 28B MSVC st
 inline constexpr uint32_t kCarIsNullCar = 12004u;          // u8 ("NUL_Car_00")
 inline constexpr uint32_t kCarDigitalGaugeHandle = 13964u; // 0x368C 32B CTextureHandle (512x288 A8R8G8B8)
 inline constexpr uint32_t kCarBodyDirt = 14336u;           // 0x3800 f32
+inline constexpr uint32_t kCarSteerWheelRad = 14496u;      // 0x38A0 f32 damped wheel angle (sub_822091F8 -> sub_821F93D8 -> vt[29])
 
 // CCarPresentation@Presentation_Unified (vtbl 0x82074B44):
 inline constexpr uint32_t kCarPresVtable = 0x82074B44u;
 inline constexpr uint32_t kCarPresDeferredVtableA = 0x82100D9Cu;
 inline constexpr uint32_t kCarPresDeferredVtableB = 0x82100C84u;
-inline constexpr uint32_t kCarPresDigitalGaugeHandle = 4564u; // 0x11D4 32B CTextureHandle
-inline constexpr uint32_t kCarPresCarModelPtr = 4872u;        // CCarModel*
+inline constexpr uint32_t kCarPresChassisXformRaw = 80u;       // 0x50 float4x4 row-major M_chassis
+inline constexpr uint32_t kCarPresWheelXformBase = 144u;       // 0x90 4 x float4x4 (M_4368 * M_wheel, vt[25] 0x821FC6C0)
+inline constexpr uint32_t kCarPresWheelXformStride = 64u;      // sizeof(float4x4) per wheel (FL,FR,RL,RR)
+inline constexpr uint32_t kCarPresChassisXformFlipped = 912u;  // 0x390 float4x4 (M_4368 * M_chassis, sub_821E0988)
+inline constexpr uint32_t kCarPresDigitalGaugeHandle = 4564u;  // 0x11D4 32B CTextureHandle
+inline constexpr uint32_t kCarPresSteerWheelRad = 4640u;       // 0x1220 f32 (vt[29] 0x825910E8 -> sub_8258F250)
+inline constexpr uint32_t kCarPresCarModelPtr = 4872u;         // CCarModel*
+inline constexpr float kMaxShowroomSteerRad = 1.2f;            // matches race wa+44 validity bound
+inline constexpr float kMaxShowroomSteerWheelRad = 16.0f;      // generous bound for lock-to-lock wheel rad
 
 // CCarModel (vtbl 0x82001E1C, at pres + 4872):
 inline constexpr uint32_t kCarModelHasBodyLivery = 1040u;     // u8
@@ -566,6 +574,115 @@ inline bool ComputeFm3RearviewMirrorCamera(const double car_pos[3], const float 
     }
   }
   return true;
+}
+
+struct Fm3ShowroomSteerAngles {
+  bool valid = false;
+  bool has_front_steer[2]{false, false};
+  bool has_steer_wheel = false;
+  float front_steer_rad[2]{0.0f, 0.0f};  // FL=0, FR=1 (radians, matches sub_8230E660 / wa+44 sign)
+  float steer_wheel_rad = 0.0f;          // pres+4640 (radians, written by vt[29] 0x825910E8)
+};
+
+// Extracts guest-authoritative front-wheel steer angles and steering-wheel angle from
+// CCarPresentation in showroom mode (verified against sub_8230E880, sub_8230E660,
+// sub_8230F168, vt[25] 0x821FC6C0, vt[29] 0x825910E8 -> sub_8258F250):
+//   - pres+912 holds M_4368 * M_chassis_in, where M_4368 = diag(1, 1, -1, 1) negates row 2.
+//   - pres+144+w*64 holds M_4368 * M_wheel_in, where M_wheel_in applies sub_8230E660
+//     row0 = (cos(theta), 0, -sin(theta)), row2 = (sin(theta), 0, cos(theta)) before chassis.
+//   - Because M_4368 left-multiplies row 2 by -1 on both matrices:
+//       dot(wrx, crx) = cos(theta), dot(wrx, crz_912) = +sin(theta)
+//     so theta = atan2(dot(wrx, crz_912), dot(wrx, crx)) is invariant to wheel spin & yaw.
+template <typename ReadF32Fn>
+inline bool ReadFm3PresentationSteerAngles(uint32_t pres_addr, ReadF32Fn&& read_f32,
+                                           Fm3ShowroomSteerAngles& out) {
+  out = {};
+  if (!pres_addr) return false;
+
+  float crx[3]{};
+  float crz[3]{};
+  for (int i = 0; i < 3; ++i) {
+    if (!read_f32(pres_addr + kCarPresChassisXformFlipped + uint32_t(i * 4), crx[i]) ||
+        !std::isfinite(crx[i])) {
+      return false;
+    }
+    if (!read_f32(pres_addr + kCarPresChassisXformFlipped + 32u + uint32_t(i * 4), crz[i]) ||
+        !std::isfinite(crz[i])) {
+      return false;
+    }
+  }
+  const float crx_len2 = crx[0] * crx[0] + crx[1] * crx[1] + crx[2] * crx[2];
+  const float crz_len2 = crz[0] * crz[0] + crz[1] * crz[1] + crz[2] * crz[2];
+  if (crx_len2 < 0.25f || crx_len2 > 4.0f || crz_len2 < 0.25f || crz_len2 > 4.0f) {
+    return false;
+  }
+
+  for (int w = 0; w < 2; ++w) {
+    const uint32_t wbase = pres_addr + kCarPresWheelXformBase + uint32_t(w) * kCarPresWheelXformStride;
+    float wrx[3]{};
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+      if (!read_f32(wbase + uint32_t(i * 4), wrx[i]) || !std::isfinite(wrx[i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    const float wrx_len2 = wrx[0] * wrx[0] + wrx[1] * wrx[1] + wrx[2] * wrx[2];
+    if (wrx_len2 < 0.25f || wrx_len2 > 4.0f) continue;
+
+    const float cos_t = wrx[0] * crx[0] + wrx[1] * crx[1] + wrx[2] * crx[2];
+    const float sin_t = wrx[0] * crz[0] + wrx[1] * crz[1] + wrx[2] * crz[2];
+    const float theta = std::atan2(sin_t, cos_t);
+    if (std::isfinite(theta) && std::fabs(theta) <= kMaxShowroomSteerRad) {
+      out.front_steer_rad[w] = theta;
+      out.has_front_steer[w] = true;
+    }
+  }
+
+  float sw_rad = 0.0f;
+  if (read_f32(pres_addr + kCarPresSteerWheelRad, sw_rad) && std::isfinite(sw_rad) &&
+      std::fabs(sw_rad) <= kMaxShowroomSteerWheelRad) {
+    out.steer_wheel_rad = sw_rad;
+    out.has_steer_wheel = true;
+  }
+
+  out.valid = out.has_front_steer[0] || out.has_front_steer[1] || out.has_steer_wheel;
+  return out.valid;
+}
+
+enum class Fm3RaceSteerWheelSource : uint8_t {
+  kZero = 0,
+  kCarField = 1,
+  kPresentationField = 2,
+  kControlFallback = 3,
+};
+
+// Reads FM3's authoritative race steering wheel angle from CCar+14496 (computed by
+// sub_822091F8 and pushed by sub_821F93D8 into CCarPresentation->vt[29] / pres+4640),
+// falling back to pres+4640 and finally clamped SCarControls.steer * (pi/2).
+template <typename ReadF32Fn>
+inline float ReadFm3RaceSteerWheelRad(uint32_t car_addr, uint32_t pres_addr,
+                                      float steer_in_fallback, ReadF32Fn&& read_f32,
+                                      Fm3RaceSteerWheelSource* out_source = nullptr) {
+  constexpr float kHalfPi = 1.5707963f;
+  float v = 0.0f;
+  if (car_addr && read_f32(car_addr + kCarSteerWheelRad, v) && std::isfinite(v) &&
+      std::fabs(v) <= kMaxShowroomSteerWheelRad) {
+    if (out_source) *out_source = Fm3RaceSteerWheelSource::kCarField;
+    return v;
+  }
+  if (pres_addr && read_f32(pres_addr + kCarPresSteerWheelRad, v) && std::isfinite(v) &&
+      std::fabs(v) <= kMaxShowroomSteerWheelRad) {
+    if (out_source) *out_source = Fm3RaceSteerWheelSource::kPresentationField;
+    return v;
+  }
+  if (std::isfinite(steer_in_fallback)) {
+    if (out_source) *out_source = Fm3RaceSteerWheelSource::kControlFallback;
+    return std::clamp(steer_in_fallback, -1.0f, 1.0f) * kHalfPi;
+  }
+  if (out_source) *out_source = Fm3RaceSteerWheelSource::kZero;
+  return 0.0f;
 }
 
 }  // namespace fm3_car_c4

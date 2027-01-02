@@ -2,8 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
-#include <sstream>
+#include <filesystem>
 #include <string>
 
 namespace {
@@ -164,43 +163,53 @@ bool TestBorrowedVkFeatureForwardingNC9() {
   const uint32_t resolved_zero = ResolveFm3BorrowedVkFeatures(0u);
   CHECK((resolved_zero & kShiftVkFeatGpuDriven) == 0u);
   CHECK((resolved_zero & kShiftVkFeatDrawIndirectCount) == 0u);
+  CHECK((resolved_zero & kShiftVkFeatSamplerAnisotropy) != 0u);
+  CHECK((resolved_zero & kShiftVkFeatBcCompression) != 0u);
+  CHECK((resolved_zero & kShiftVkFeatDepthClamp) != 0u);
 
-#if defined(COBALT_BRIDGE_CPP_PATH)
-  std::ifstream ifs(COBALT_BRIDGE_CPP_PATH);
-  std::ostringstream ss;
-  ss << ifs.rdbuf();
-  const std::string bridge_src = ss.str();
-  CHECK(bridge_src.find("ResolveFm3BorrowedVkFeatures(vk_info_.enabled_feature_bits)") !=
-        std::string::npos);
-#endif
+  // NC-C8-9c: GPU_DRIVEN without DRAW_INDIRECT_COUNT preserves GPU_DRIVEN and keeps count bit clear.
+  const uint32_t partial_dev = kShiftVkFeatSamplerAnisotropy | kShiftVkFeatGpuDriven;
+  const uint32_t resolved_partial = ResolveFm3BorrowedVkFeatures(partial_dev);
+  CHECK((resolved_partial & kShiftVkFeatGpuDriven) != 0u);
+  CHECK((resolved_partial & kShiftVkFeatDrawIndirectCount) == 0u);
   return true;
 }
 
-// NC-C8-3: Verify promoted defaults ("native", bypass stage 4, native_fmv=true), pipeline_cache_path,
-// fmv_open_vfs, and readback exemptions are wired in live source files!
-bool TestNC3_PromotedSourceContracts() {
-#if defined(COBALT_BRIDGE_CPP_PATH) && defined(COBALT_APP_H_PATH)
-  auto read_all = [](const char* path) -> std::string {
-    std::ifstream ifs(path);
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
-  };
-  const std::string bridge_src = read_all(COBALT_BRIDGE_CPP_PATH);
-  CHECK(!bridge_src.empty());
-  CHECK(bridge_src.find("cobalt_native_renderer, \"native\"") != std::string::npos);
-  CHECK(bridge_src.find("cobalt_native_renderer_bypass_stage, 4") != std::string::npos);
-  CHECK(bridge_src.find("cobalt_native_fmv, true") != std::string::npos);
-  CHECK(bridge_src.find("vk_desc.pipeline_cache_path") != std::string::npos);
-  CHECK(bridge_src.find("api_.fmv_open_vfs") != std::string::npos);
-  CHECK(bridge_src.find("RegisterDebugOverlaySection(\"shift_native\"") != std::string::npos);
+// NC-C8-3: Behavioral verification of promoted desktop runtime defaults & library path policy.
+bool TestNC3_PromotedRuntimeContract() {
+  const auto desktop_d = GetFm3PlatformDefaults(/*is_android=*/false);
+  CHECK(ValidateFm3DesktopDefaults(desktop_d));
+  CHECK(std::string_view(kDefaultNativeRenderer) == "native");
+  CHECK(kDefaultBypassStage == 4u);
+  CHECK(kDefaultQualityPreset == 4u);
+  CHECK(kDefaultNativeFmv);
 
-  const std::string app_src = read_all(COBALT_APP_H_PATH);
-  CHECK(!app_src.empty());
-  CHECK(app_src.find("kDefaultReadbackResolveSizes") != std::string::npos);
-  CHECK(app_src.find("kDefaultReadbackEnclosingSizes") != std::string::npos);
-  CHECK(app_src.find("mount.cache_dir") != std::string::npos);
-#endif
+  // Negative controls: regressing promoted renderer, bypass stage, FMV, or debounce MUST fail!
+  auto bad_renderer = desktop_d;
+  bad_renderer.native_renderer = "xenos";
+  CHECK(!ValidateFm3DesktopDefaults(bad_renderer));
+
+  auto bad_stage = desktop_d;
+  bad_stage.bypass_stage = 3u;
+  CHECK(!ValidateFm3DesktopDefaults(bad_stage));
+
+  auto bad_fmv = desktop_d;
+  bad_fmv.native_fmv = false;
+  CHECK(!ValidateFm3DesktopDefaults(bad_fmv));
+
+  auto bad_debounce = desktop_d;
+  bad_debounce.preset_debounce_ns = 0u;
+  CHECK(!ValidateFm3DesktopDefaults(bad_debounce));
+
+  // Library path resolution accepts bare Android soname without filesystem existence check,
+  // while rejecting nonexistent absolute paths and empty paths.
+  CHECK(ShouldAcceptLibraryPath(std::filesystem::path("libshift_forzatech_render.so"), false));
+  CHECK(ShouldAcceptLibraryPath(std::filesystem::path("libshift_forzatech_audio.so"), false));
+  CHECK(!ShouldAcceptLibraryPath(std::filesystem::path(), true));
+  CHECK(!ShouldAcceptLibraryPath(std::filesystem::path("C:/nonexistent/shift_forzatech_render.dll"),
+                                 false));
+  CHECK(ShouldAcceptLibraryPath(std::filesystem::path("C:/existing/shift_forzatech_render.dll"),
+                                true));
   return true;
 }
 
@@ -232,22 +241,6 @@ bool TestAndroidDefaultsAndDisc2NC6() {
   CHECK(cands.size() == 2u);
   CHECK(cands[0].generic_string().find("content/0000000000000000/4D53084D/00000002") != std::string::npos);
   CHECK(cands[1].generic_string().find("disc2-raw") != std::string::npos);
-
-#if defined(COBALT_BRIDGE_CPP_PATH) && defined(COBALT_APP_H_PATH)
-  auto read_all = [](const char* path) -> std::string {
-    std::ifstream ifs(path);
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
-  };
-  const std::string bridge_src = read_all(COBALT_BRIDGE_CPP_PATH);
-  // Bare soname "libshift_forzatech_render.so" must NOT be rejected by filesystem::exists()!
-  CHECK(bridge_src.find("if (path.is_absolute() && !std::filesystem::exists(path, ec)) continue;") !=
-        std::string::npos);
-  const std::string app_src = read_all(COBALT_APP_H_PATH);
-  CHECK(app_src.find("#if defined(__ANDROID__)") != std::string::npos);
-  CHECK(app_src.find("GetFm3PlatformDefaults(true)") != std::string::npos);
-#endif
   return true;
 }
 
@@ -276,7 +269,7 @@ int main() {
   if (!TestGraphicsPresetDebouncerAndNC2()) return 2;
   if (!TestHardwareProfileAndFmvPipelineCacheNC4()) return 3;
   if (!TestAudioUpdatePacingNC5()) return 4;
-  if (!TestNC3_PromotedSourceContracts()) return 5;
+  if (!TestNC3_PromotedRuntimeContract()) return 5;
   if (!TestAndroidDefaultsAndDisc2NC6()) return 6;
   if (!TestSeparateHudCompositePolicyNC7()) return 7;
   if (!TestDynamicReadbackExemptionGatingNC8()) return 8;

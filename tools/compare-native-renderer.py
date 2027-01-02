@@ -463,6 +463,292 @@ def save_split_and_side_by_side(ref: np.ndarray, test: np.ndarray, out_dir: Path
 
 
 # ---------------------------------------------------------------------------
+# Zero-False-Pass Parity Suite v2 Hard Gates & Semantic Object Masks
+# ---------------------------------------------------------------------------
+
+PARITY_GATES_V2: dict[str, float] = {
+    "ms_ssim_floor": 0.75,
+    "ms_ssim_target": 0.85,
+    "de00_mean_max": 6.0,
+    "de00_p95_max": 16.0,
+    "luma_bias_abs_max": 6.0,
+    "p05_tile_ssim_min": 0.45,
+    "clip_white_excess_max": 0.01,
+    "firefly_spike_pct_max": 0.5,
+    "flicker_ratio_max": 1.25,
+    "max_steady_ms_max": 50.0,
+    "hud_minimap_iou_min": 0.80,
+    "hud_tach_iou_min": 0.85,
+    "region_de00_max": 10.0,
+    "region_de00_p95_max": 18.0,
+    "region_ssim_min": 0.70,
+    "region_edge_corr_min": 0.75,
+}
+
+_COCKPIT_STEM_RE = re.compile(r"(cockpit|cam2|cam_2|cam3|cam_3|gauge|interior)", re.IGNORECASE)
+
+
+def _compute_region_metrics(
+    mask: np.ndarray,
+    ref: np.ndarray,
+    test: np.ndarray,
+    y_ref: np.ndarray,
+    y_test: np.ndarray,
+    ssim_map: np.ndarray,
+    de00_map: np.ndarray,
+    ga: np.ndarray,
+    gb: np.ndarray,
+) -> dict[str, Any]:
+    px = int(np.sum(mask))
+    if px < 32:
+        return {"pixels": px, "active": False}
+    ref_white = float(np.mean((ref[mask, 0] >= 252) & (ref[mask, 1] >= 252) & (ref[mask, 2] >= 252)))
+    test_white = float(np.mean((test[mask, 0] >= 252) & (test[mask, 1] >= 252) & (test[mask, 2] >= 252)))
+    ga_m = mask[1:-1, 1:-1]
+    e_corr = 1.0
+    if int(np.sum(ga_m)) >= 32:
+        std_a = float(np.std(ga[ga_m]))
+        std_b = float(np.std(gb[ga_m]))
+        if max(std_a, std_b) < 1.0:
+            e_corr = 1.0
+        else:
+            va = ga[ga_m] - float(np.mean(ga[ga_m]))
+            vb = gb[ga_m] - float(np.mean(gb[ga_m]))
+            denom = float(np.sqrt(np.sum(va * va) * np.sum(vb * vb)))
+            e_corr = 1.0 if denom < 1e-6 else float(np.clip(np.sum(va * vb) / denom, 0.0, 1.0))
+    return {
+        "pixels": px,
+        "active": True,
+        "ssim": round(float(np.clip(np.mean(ssim_map[mask]), 0.0, 1.0)), 5),
+        "de00_mean": round(float(np.mean(de00_map[mask])), 3),
+        "de00_p95": round(float(np.percentile(de00_map[mask], 95)), 3),
+        "luma_bias": round(float(np.mean(y_test[mask]) - np.mean(y_ref[mask])), 3),
+        "clip_white_excess": round(max(0.0, test_white - ref_white), 5),
+        "edge_corr": round(e_corr, 5),
+    }
+
+
+def compute_semantic_regions(
+    ref: np.ndarray,
+    test: np.ndarray,
+    y_ref: np.ndarray,
+    y_test: np.ndarray,
+    ssim_map: np.ndarray,
+    de00_map: np.ndarray,
+    ga: np.ndarray,
+    gb: np.ndarray,
+    stem: str,
+) -> dict[str, dict[str, Any]]:
+    """Object-masked sub-region breakdown preventing whole-frame dilution of local defects."""
+    h, w, _ = ref.shape
+    yy, xx = np.indices((h, w))
+    is_cockpit = bool(_COCKPIT_STEM_RE.search(stem))
+
+    car_mask = (yy >= int(h * 0.50)) & (yy < int(h * 0.94)) & (xx >= int(w * 0.30)) & (xx < int(w * 0.70))
+    ai_mask = (yy >= int(h * 0.34)) & (yy < int(h * 0.56)) & (xx >= int(w * 0.20)) & (xx < int(w * 0.80))
+    road_mask = (yy >= int(h * 0.56)) & (yy < h) & (~car_mask)
+    sky_mask = (yy >= 0) & (yy < int(h * 0.36))
+    shadow_particle_mask = (yy >= int(h * 0.68)) & (yy < int(h * 0.96)) & (xx >= int(w * 0.12)) & (xx < int(w * 0.88))
+
+    regions: dict[str, dict[str, Any]] = {
+        "player_car": _compute_region_metrics(car_mask, ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb),
+        "ai_cars": _compute_region_metrics(ai_mask, ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb),
+        "road_surface": _compute_region_metrics(road_mask, ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb),
+        "sky_horizon": _compute_region_metrics(sky_mask, ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb),
+        "shadows_particles": _compute_region_metrics(
+            shadow_particle_mask, ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb
+        ),
+    }
+    if is_cockpit:
+        cockpit_mask = (yy >= int(h * 0.48)) | (xx < int(w * 0.22)) | (xx >= int(w * 0.78))
+        regions["cockpit_interior"] = _compute_region_metrics(
+            cockpit_mask, ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb
+        )
+    return regions
+
+
+def _count_connected_blobs(mask: np.ndarray, min_px: int = 3, max_px: int = 240) -> list[tuple[float, float, int]]:
+    """Pure-numpy 4-connected component counter returning [(cx, cy, area), ...]."""
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:
+        return []
+    h, w = mask.shape
+    visited = np.zeros((h, w), dtype=np.bool_)
+    blobs: list[tuple[float, float, int]] = []
+    for y0, x0 in zip(ys.tolist(), xs.tolist()):
+        if visited[y0, x0]:
+            continue
+        stack = [(y0, x0)]
+        visited[y0, x0] = True
+        sx = 0
+        sy = 0
+        area = 0
+        while stack:
+            cy, cx = stack.pop()
+            sx += cx
+            sy += cy
+            area += 1
+            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                if 0 <= ny < h and 0 <= nx < w and mask[ny, nx] and not visited[ny, nx]:
+                    visited[ny, nx] = True
+                    stack.append((ny, nx))
+        if min_px <= area <= max_px:
+            blobs.append((round(sx / area, 1), round(sy / area, 1), area))
+    return blobs
+
+
+def detect_minimap_ai_blips(hud_rgb: np.ndarray) -> dict[str, Any]:
+    """Detects distinct non-green AI opponent blips in the FM3 bottom-left minimap quadrant."""
+    h, w, _ = hud_rgb.shape
+    y0, y1, x0, x1 = h // 2, h, 0, int(w * 0.38)
+    roi = hud_rgb[y0:y1, x0:x1]
+    r, g, b = roi[..., 0], roi[..., 1], roi[..., 2]
+    maxc = np.maximum(np.maximum(r, g), b)
+    minc = np.minimum(np.minimum(r, g), b)
+    sat = maxc - minc
+    # Exclude the bright green player arrow (G strongly dominates R and B) and grey track spline (low sat).
+    is_player_green = (g > 110.0) & ((g - r) > 45.0) & ((g - b) > 45.0)
+    is_ai_blip = (maxc > 120.0) & (sat > 35.0) & (~is_player_green)
+    blobs = _count_connected_blobs(is_ai_blip, min_px=3, max_px=240)
+    return {
+        "count": len(blobs),
+        "coords": [[round(x0 + cx, 1), round(y0 + cy, 1)] for cx, cy, _ in blobs],
+    }
+
+
+def evaluate_parity_gates(
+    report: dict[str, Any],
+    is_hud: bool,
+    gates: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Strict Zero-False-Pass Level 4 visual/HUD/temporal/hitch/integrity gate evaluator."""
+    g = dict(PARITY_GATES_V2)
+    if gates:
+        g.update(gates)
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    integ = report.get("integrity", {}) or {}
+    if not integ.get("integrity_ok", False):
+        for f in integ.get("failures", []):
+            failures.append(f"INTEGRITY: {f}")
+
+    agg = report.get("aggregate", {}) or {}
+    frames = report.get("frames", []) or []
+
+    if is_hud:
+        minimap_ious = []
+        tach_ious = []
+        for f in frames:
+            stem = f.get("frame", "?")
+            qs = f.get("quadrants", {}) or {}
+            mm = qs.get("bottom_left_minimap", {})
+            sp = qs.get("bottom_right_speedo", {})
+            if mm.get("active_px_xenos", 0) >= 80:
+                minimap_ious.append(float(mm.get("iou", 0.0)))
+                if float(mm.get("iou", 0.0)) < g["hud_minimap_iou_min"]:
+                    failures.append(
+                        f"HUD_MINIMAP_IOU[{stem}]: {mm['iou']:.4f} < {g['hud_minimap_iou_min']:.2f}"
+                    )
+            if sp.get("active_px_xenos", 0) >= 80:
+                tach_ious.append(float(sp.get("iou", 0.0)))
+                if float(sp.get("iou", 0.0)) < g["hud_tach_iou_min"]:
+                    failures.append(
+                        f"HUD_TACH_IOU[{stem}]: {sp['iou']:.4f} < {g['hud_tach_iou_min']:.2f}"
+                    )
+            bx = int(f.get("minimap_ai_blips_xenos", 0))
+            bn = int(f.get("minimap_ai_blips_native", 0))
+            if bx > 0 and bn != bx:
+                failures.append(
+                    f"HUD_MINIMAP_AI_BLIPS[{stem}]: native={bn} != xenos={bx}"
+                )
+    else:
+        ms_ssim = float(agg.get("ms_ssim", 0.0))
+        de00_mean = float(agg.get("de00_mean", 999.0))
+        de00_p95 = float(agg.get("de00_p95", 999.0))
+        luma_bias = float(agg.get("luma_bias", 0.0))
+        p05 = float(agg.get("p05_tile_ssim", 0.0))
+        clip_w = float(agg.get("max_clip_white_excess", 0.0))
+
+        if ms_ssim < g["ms_ssim_floor"]:
+            failures.append(f"GLOBAL_MS_SSIM: {ms_ssim:.4f} < floor {g['ms_ssim_floor']:.2f}")
+        elif ms_ssim < g["ms_ssim_target"]:
+            warnings.append(f"GLOBAL_MS_SSIM_TARGET: {ms_ssim:.4f} < target {g['ms_ssim_target']:.2f}")
+        if de00_mean > g["de00_mean_max"]:
+            failures.append(f"GLOBAL_DE00_MEAN: {de00_mean:.2f} > {g['de00_mean_max']:.1f}")
+        if de00_p95 > g["de00_p95_max"]:
+            failures.append(f"GLOBAL_DE00_P95: {de00_p95:.2f} > {g['de00_p95_max']:.1f}")
+        if abs(luma_bias) > g["luma_bias_abs_max"]:
+            failures.append(f"GLOBAL_LUMA_BIAS: {luma_bias:+.2f} exceeds +/-{g['luma_bias_abs_max']:.1f}")
+        if p05 < g["p05_tile_ssim_min"]:
+            failures.append(f"GLOBAL_P05_TILE_SSIM: {p05:.4f} < {g['p05_tile_ssim_min']:.2f}")
+        if clip_w > g["clip_white_excess_max"]:
+            failures.append(
+                f"GLOBAL_CLIP_WHITE_EXCESS: {clip_w*100.0:.2f}% > {g['clip_white_excess_max']*100.0:.1f}%"
+            )
+
+        # Semantic object-masked regional checks (prevents whole-frame dilution!).
+        for f in frames:
+            stem = f.get("frame", "?")
+            regs = f.get("regions", {}) or {}
+            for rname, rm in regs.items():
+                if not rm.get("active"):
+                    continue
+                if float(rm.get("de00_mean", 0.0)) > g["region_de00_max"]:
+                    failures.append(
+                        f"REGION_DE00[{stem}:{rname}]: {rm['de00_mean']:.2f} > {g['region_de00_max']:.1f}"
+                    )
+                if float(rm.get("de00_p95", 0.0)) > g["region_de00_p95_max"]:
+                    failures.append(
+                        f"REGION_DE00_P95[{stem}:{rname}]: {rm['de00_p95']:.2f} > {g['region_de00_p95_max']:.1f}"
+                    )
+                if float(rm.get("ssim", 1.0)) < g["region_ssim_min"]:
+                    failures.append(
+                        f"REGION_SSIM[{stem}:{rname}]: {rm['ssim']:.4f} < {g['region_ssim_min']:.2f}"
+                    )
+                if float(rm.get("edge_corr", 1.0)) < g["region_edge_corr_min"]:
+                    failures.append(
+                        f"REGION_EDGE_CORR[{stem}:{rname}]: {rm['edge_corr']:.4f} < {g['region_edge_corr_min']:.2f}"
+                    )
+                if float(rm.get("clip_white_excess", 0.0)) > g["clip_white_excess_max"]:
+                    failures.append(
+                        f"REGION_CLIP_WHITE[{stem}:{rname}]: {rm['clip_white_excess']*100.0:.2f}% > {g['clip_white_excess_max']*100.0:.1f}%"
+                    )
+
+        # Temporal burst hard gates.
+        temp = report.get("temporal", {}) or {}
+        if temp.get("burst_count", 0) > 0:
+            max_ff = float(temp.get("max_firefly_spike_pct", 0.0))
+            max_fr = float(temp.get("max_flicker_ratio", 1.0))
+            if max_ff > g["firefly_spike_pct_max"]:
+                failures.append(
+                    f"TEMPORAL_FIREFLY_SPIKE: {max_ff:.3f}% > {g['firefly_spike_pct_max']:.2f}%"
+                )
+            if max_fr > g["flicker_ratio_max"]:
+                failures.append(
+                    f"TEMPORAL_FLICKER_RATIO: {max_fr:.3f} > {g['flicker_ratio_max']:.2f}"
+                )
+
+    # Hitch hard gate (eliminates multi-second freezes silently passing!).
+    for hkey in ("native_hitches", "lockstep_hitches"):
+        hs = report.get(hkey)
+        if hs and hs.get("max_steady_ms") is not None:
+            ms_max = float(hs["max_steady_ms"])
+            if ms_max > g["max_steady_ms_max"]:
+                failures.append(
+                    f"HITCH_MAX_STEADY_MS[{hkey}]: {ms_max:.2f}ms > {g['max_steady_ms_max']:.1f}ms"
+                )
+
+    return {
+        "passed": len(failures) == 0,
+        "failure_count": len(failures),
+        "failures": failures,
+        "warnings": warnings,
+        "thresholds": g,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 3D Scene Pair Scorer (v2)
 # ---------------------------------------------------------------------------
 
@@ -551,6 +837,7 @@ def score_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem: st
     )
 
     hotspots = extract_hotspots(ref, test, de00_map, ssim_map, ga, gb, shift_mag)
+    regions = compute_semantic_regions(ref, test, y_ref, y_test, ssim_map, de00_map, ga, gb, stem)
 
     if out_dir is not None:
         save_split_and_side_by_side(ref, test, out_dir, stem)
@@ -594,6 +881,7 @@ def score_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem: st
             "clip": round(t_clip, 4),
         },
         "bands": bands,
+        "regions": regions,
         "hotspots": hotspots,
     }
 
@@ -688,6 +976,9 @@ def score_hud_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem
     t_recall = 1.0 - hud_recall
     hud_loss = 0.35 * t_iou + 0.25 * t_ssim + 0.25 * t_de00 + 0.15 * t_recall
 
+    blips_xenos = detect_minimap_ai_blips(ref)
+    blips_native = detect_minimap_ai_blips(test)
+
     if out_dir is not None:
         save_split_and_side_by_side(ref, test, out_dir, stem)
         Image.fromarray(make_heatmap_rgb(de00_map, 30.0), mode="RGB").save(out_dir / f"heatmap_{stem}.png")
@@ -705,6 +996,10 @@ def score_hud_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem
         "mae_masked": round(mae_masked, 3),
         "active_px_xenos": ref_px,
         "active_px_native": test_px,
+        "minimap_ai_blips_xenos": blips_xenos["count"],
+        "minimap_ai_blips_native": blips_native["count"],
+        "minimap_ai_blip_coords_xenos": blips_xenos["coords"],
+        "minimap_ai_blip_coords_native": blips_native["coords"],
         "mae_rgb": round(float(np.mean(np.abs(test - ref))), 3),
         "native_mean_luma": round(float(np.mean(y_test)), 3),
         "xenos_mean_luma": round(float(np.mean(y_ref)), 3),
@@ -748,6 +1043,7 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
         x_mad = float(statistics.mean(x_mads))
         n_mad = float(statistics.mean(n_mads))
         excess = max(0.0, n_mad - x_mad)
+        flicker_ratio = (n_mad + 0.05) / (x_mad + 0.05)
         ff_pct = float(statistics.mean(firefly_pcts))
         t_loss = (excess / (excess + 6.0)) * 0.55 + (ff_pct / (ff_pct + 0.01)) * 0.45
         burst_reports.append(
@@ -757,6 +1053,7 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
                 "xenos_temporal_mad": round(x_mad, 3),
                 "native_temporal_mad": round(n_mad, 3),
                 "excess_flicker_mad": round(excess, 3),
+                "flicker_ratio": round(flicker_ratio, 4),
                 "firefly_spike_pct": round(ff_pct * 100.0, 4),
                 "temporal_loss": round(float(t_loss), 5),
             }
@@ -768,6 +1065,7 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
         "burst_count": len(burst_reports),
         "temporal_loss": round(float(statistics.mean(b["temporal_loss"] for b in burst_reports)), 5),
         "max_excess_flicker_mad": round(max(b["excess_flicker_mad"] for b in burst_reports), 3),
+        "max_flicker_ratio": round(max(b["flicker_ratio"] for b in burst_reports), 4),
         "max_firefly_spike_pct": round(max(b["firefly_spike_pct"] for b in burst_reports), 4),
         "bursts": burst_reports,
     }
@@ -777,20 +1075,120 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
 # Hitch Profiling & Hard Anti-Gaming Runtime Integrity Audit
 # ---------------------------------------------------------------------------
 
-def parse_hitch_stats(state_dir: Path) -> dict[str, Any] | None:
+def parse_hitch_stats(state_dir: Path, run_dir: Path | None = None) -> dict[str, Any] | None:
     csvs = sorted(glob.glob(str(state_dir / "user" / "logs" / "*.perf.csv")))
     if not csvs:
         return None
     with open(csvs[-1], encoding="utf-8", errors="ignore") as f:
         rows = list(csv.DictReader(f))
-    ft = [float(r["frame_time_us"]) / 1000.0 for r in rows if float(r.get("frame_time_us", 0) or 0) > 0]
-    if not ft:
+    samples: list[tuple[int, float]] = []
+    for idx, r in enumerate(rows):
+        us = float(r.get("frame_time_us", 0) or 0)
+        if us <= 0:
+            continue
+        fnum_raw = r.get("frame") or r.get("frame_index") or r.get("frame_number")
+        try:
+            fnum = int(fnum_raw) if fnum_raw not in (None, "") else idx
+        except ValueError:
+            fnum = idx
+        samples.append((fnum, us / 1000.0))
+    if not samples:
         return None
-    steady = ft[int(len(ft) * 0.35) :]
+    ft = [ms for _, ms in samples]
+
+    # When run_dir/result.json (or state_dir JSONL event log) is available, exclude ONLY
+    # synchronous script capture/bundle dump windows (+/-4 frames around ObserveOutput PPM +
+    # dump_frame_manifest readback, keyed by exact VdSwap output_frame matching perf.csv row
+    # index!) and pre-driving menu/track-load frames so real steady-state driving hitches are
+    # measured accurately without false positives from synchronous test harness I/O.
+    excluded_frames: set[int] = set()
+    drive_caps: list[int] = []
+    first_drive_frame: int | None = None
+    have_output_frames = False
+
+    if run_dir is not None:
+        rj = run_dir / "result.json"
+        if rj.exists():
+            try:
+                d = json.loads(rj.read_text(encoding="utf-8"))
+                caps = d.get("captures") or []
+                for c in caps:
+                    of = c.get("output_frame")
+                    if isinstance(of, int):
+                        have_output_frames = True
+                        for delta in range(-4, 5):
+                            excluded_frames.add(of + delta)
+                        if c.get("game_mode") == 0:
+                            drive_caps.append(of)
+            except Exception:
+                pass
+
+    # Fallback: read exact output_frame directly from state_dir/user/logs/*.jsonl
+    # (handles runs whose result.json only recorded script clock frame).
+    if not have_output_frames:
+        jsonls = sorted(glob.glob(str(state_dir / "user" / "logs" / "*.jsonl")))
+        if jsonls:
+            try:
+                for line in Path(jsonls[-1]).read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if "fm3.render_test.capture" not in line:
+                        continue
+                    ev = json.loads(line)
+                    if ev.get("event") != "fm3.render_test.capture":
+                        continue
+                    of_raw = ev.get("output_frame")
+                    if of_raw is not None:
+                        of = int(of_raw)
+                        have_output_frames = True
+                        for delta in range(-4, 5):
+                            excluded_frames.add(of + delta)
+                        if int(ev.get("game_mode", "0")) == 0:
+                            drive_caps.append(of)
+            except Exception:
+                pass
+
+    if not have_output_frames and run_dir is not None:
+        rj = run_dir / "result.json"
+        if rj.exists():
+            try:
+                d = json.loads(rj.read_text(encoding="utf-8"))
+                for c in d.get("captures") or []:
+                    cf = c.get("frame")
+                    if isinstance(cf, int):
+                        for delta in range(-4, 5):
+                            excluded_frames.add(cf + delta)
+                        if c.get("game_mode") == 0:
+                            drive_caps.append(cf)
+            except Exception:
+                pass
+
+    if drive_caps:
+        # Start steady-state window 90 frames before the first driving capture
+        # (post-track-load steady driving).
+        first_drive_frame = max(0, min(drive_caps) - 90)
+
+    base_start = int(len(samples) * 0.35)
+    steady_samples = samples[base_start:]
+    if first_drive_frame is not None:
+        post_load = [s for s in samples if s[0] >= first_drive_frame]
+        if len(post_load) >= 30:
+            steady_samples = post_load
+    excluded_count = 0
+    if excluded_frames:
+        filtered: list[tuple[int, float]] = []
+        for s in steady_samples:
+            if s[0] in excluded_frames:
+                excluded_count += 1
+            else:
+                filtered.append(s)
+        if filtered:
+            steady_samples = filtered
+
+    steady = [ms for _, ms in steady_samples]
     st_sorted = sorted(steady)
     return {
         "frames": len(ft),
         "steady_frames": len(steady),
+        "excluded_capture_frames": excluded_count,
         "median_ms": round(statistics.median(steady), 2),
         "p95_ms": round(st_sorted[int(len(st_sorted) * 0.95)], 2),
         "p99_ms": round(st_sorted[int(len(st_sorted) * 0.99)], 2),
@@ -853,6 +1251,16 @@ def audit_run_integrity(
                     failures.append(f"xma_stalls={xma_stalls}")
                 if misses > 0 and not is_lockstep:
                     failures.append(f"present_deadline_misses={misses}")
+                if is_lockstep:
+                    bad_widths = [
+                        (Path(str(c.get("file", ""))).stem, int(c.get("width", 0) or 0), int(c.get("height", 0) or 0))
+                        for c in (rj.get("captures") or [])
+                        if int(c.get("width", 0) or 0) < 2560
+                        or (int(c.get("height", 0) or 0) > 0 and (float(c.get("width", 0)) / float(c.get("height", 1))) < 2.2)
+                    ]
+                    if bad_widths:
+                        details["unprimed_lockstep_captures"] = bad_widths
+                        failures.append(f"unprimed_single_frame_lockstep: {bad_widths}")
             except Exception as exc:
                 warnings.append(f"failed to parse result.json: {exc}")
 
@@ -1035,7 +1443,8 @@ def main() -> int:
     ap.add_argument("--extra-arg", action="append", default=[], help="Extra game argument for all runs")
     ap.add_argument("--native-arg", action="append", default=[], help="Extra game argument for native run only")
     ap.add_argument("--timeout", type=int, default=240)
-    ap.add_argument("--strict-integrity", action="store_true", help="Exit non-zero if runtime integrity gates fail")
+    ap.add_argument("--strict-integrity", action="store_true", help="Exit non-zero if runtime integrity gates fail (deprecated: hard gates fail by default)")
+    ap.add_argument("--no-fail-on-gates", action="store_true", help="Return 0 even when v2 hard parity gates fail (for RED baseline collection only)")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1172,10 +1581,12 @@ def main() -> int:
         "aggregate": agg,
         "temporal": temporal,
         "frames": per_frame,
-        "xenos_hitches": parse_hitch_stats(Path(str(xenos_dir) + ".state")) if xenos_dir else None,
-        "native_hitches": parse_hitch_stats(Path(str(native_dir) + ".state")) if native_dir else None,
-        "lockstep_hitches": parse_hitch_stats(Path(str(lockstep_dir) + ".state")) if lockstep_dir else None,
+        "xenos_hitches": parse_hitch_stats(Path(str(xenos_dir) + ".state"), xenos_dir) if xenos_dir else None,
+        "native_hitches": parse_hitch_stats(Path(str(native_dir) + ".state"), native_dir) if native_dir else None,
+        "lockstep_hitches": parse_hitch_stats(Path(str(lockstep_dir) + ".state"), lockstep_dir) if lockstep_dir else None,
     }
+    gates_eval = evaluate_parity_gates(report, is_hud=is_hud)
+    report["gates"] = gates_eval
 
     if args.baseline and args.baseline.exists():
         prev = json.loads(args.baseline.read_text(encoding="utf-8"))
@@ -1242,7 +1653,17 @@ def main() -> int:
         d = report["delta_vs_baseline"]
         sign = "+" if d["delta_loss"] >= 0 else ""
         print(f"\nDelta vs baseline: {d['baseline_loss']:.5f} -> {d['current_loss']:.5f} ({sign}{d['delta_loss']:.5f})")
+    if not gates_eval["passed"]:
+        print(f"\n[PARITY GATES FAIL] ({gates_eval['failure_count']} failures):")
+        for gf in gates_eval["failures"][:15]:
+            print(f"  - {gf}")
+        if len(gates_eval["failures"]) > 15:
+            print(f"  ... and {len(gates_eval['failures']) - 15} more")
+    else:
+        print("\n[PARITY GATES PASS] All Level 4 visual/HUD/temporal/hitch/integrity hard gates passed.")
     print(f"Wrote: {report_path}")
+    if not args.no_fail_on_gates and not gates_eval["passed"]:
+        return 2
     if args.strict_integrity and not integrity["integrity_ok"]:
         return 2
     return 0

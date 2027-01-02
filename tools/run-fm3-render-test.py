@@ -180,6 +180,8 @@ def run(args: argparse.Namespace) -> dict:
         img_path = output / f"{name}.ppm"
         info = check_ppm_non_degenerate(img_path)
         info["frame"] = frame
+        if "output_frame" in ev:
+            info["output_frame"] = int(ev["output_frame"])
         info["game_mode"] = int(ev.get("game_mode", "0"))
         if ev.get("vehicle_pose_valid") == "1":
             info["vehicle_pose"] = {ax: float(ev[f"vehicle_{ax}"]) for ax in ("x", "y", "z")}

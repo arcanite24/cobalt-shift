@@ -196,4 +196,40 @@ struct NativeRenderUiSnapshot {
 void GetNativeRenderUiSnapshot(NativeRenderUiSnapshot& out);
 void NotifyDebugOverlayVisible(bool visible);
 
+struct SessionMissingEvent {
+  uint32_t category = 0u;
+  uint32_t count = 0u;
+  uint64_t first_frame = 0u;
+  uint64_t last_frame = 0u;
+  int32_t car_id = 0;
+  float world_pos[3]{};
+  char key[128]{};
+  char detail[128]{};
+};
+
+struct BookmarkContextSnapshot {
+  uint64_t frame_seq = 0u;
+  uint32_t camera_mode = 0u;
+  uint32_t car_id = 0u;
+  uint32_t upload_queue = 0u;
+  uint32_t car_procedural_fallbacks = 0u;
+  float tod_hours = 0.0f;
+  float gpu_frame_ms = 0.0f;
+  float vram_mb = 0.0f;
+  double world_pos[3]{};
+  bool gameplay_3d = false;
+  bool unexpected_xenos_fallback = false;
+  char renderer[16]{};
+  char fallback_reason[64]{};
+  char world_name[64]{};
+  char car_media[64]{};
+};
+
+void SetSessionRecordingEnabled(bool enabled);
+uint32_t DrainSessionMissingEvents(std::vector<SessionMissingEvent>& out_events,
+                                   uint32_t max_events = 256u);
+bool DumpCurrentFrameManifest(const std::filesystem::path& out_dir, bool include_depth,
+                              std::string* err_out = nullptr);
+void GetBookmarkContextSnapshot(BookmarkContextSnapshot& out);
+
 }  // namespace cobalt::native_renderer::forzatech_bridge

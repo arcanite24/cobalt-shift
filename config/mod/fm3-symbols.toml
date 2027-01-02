@@ -21,11 +21,13 @@ sha256_prefix = "aa15372c"
 "d3d.ring_space_poll" = 0x824AAA68                   # D3D ring-space wait poll
 "d3d.run_command_buffer" = 0x824BA640                # D3DDevice_RunCommandBuffer (Stage 2 bypass)
 "d3d.set_viewport" = 0x824B4068                      # D3D SetViewport
+"d3d.set_viewport_impl" = 0x824B3E00                 # D3D SetViewport inner: reads RT0 at dev+12448, primary RT0 at dev+12736, surface size word at rt0+36 (w=((s>>18)&0x3FFF)+1, h=((s>>3)&0x7FFF)+1)
 "d3d.set_vs_const_f" = 0x824B0140                    # SetVertexShaderConstantF -> device+1920+reg*16
 "d3d.set_ps_const_f" = 0x824B0218                    # SetPixelShaderConstantF -> device+6016+reg*16
 "d3d.draw_vertices" = 0x82A0F5D8                     # Stage 3 void direct draw emitter
 "d3d.draw_indexed_vertices" = 0x82A0F9C8             # Stage 3 void direct draw emitter
 "d3d.draw_up" = 0x82A0FE18                           # Stage 3 void direct draw emitter
+"d3d.get_tex_dims" = 0x824AC6D0                      # XGGetTextureDimensions: reads 2D size from D3DTexture+36 (fetch_w2: w-1 [0..12], h-1 [13..25])
 "d3d.rt_table_global" = 0x82C232A8                   # double-buffered 104B frame/backbuffer RT table
 
 # Sim-Step Completion & Coherent Pose Ring (1440 B singleton)
@@ -42,7 +44,8 @@ sha256_prefix = "aa15372c"
 "sim.race_tick_prerace" = 0x8226E050                 # pre-race / replay / paused sim tick
 
 # Camera & Presentation
-"camera.race_handoff" = 0x821E9B50                   # race camera handoff -> populates view_desc & calls push_view
+"camera.race_handoff" = 0x821E9B50                   # race camera handoff -> populates view_desc, sets cockpit=(mode==2) via vt+96
+"camera.get_active_mode" = 0x8289CA68                # returns *(u32*)(director + 8): 0=ChaseNear, 1=ChaseFar, 2=Cockpit, 3=Hood, 4=Bumper
 "camera.set_view_matrix" = 0x8221E788                # CPresentationCamera::SetViewMatrix (virtual)
 "camera.build_projection" = 0x821E3C50               # CPresentationCamera LH perspective builder
 "camera.look_to_lh" = 0x821E1428                     # XMMatrixLookToLH
@@ -54,9 +57,14 @@ sha256_prefix = "aa15372c"
 "car.ctor" = 0x8223D7F0                              # CCar ctor
 "car.dtor" = 0x8223D2F0                              # CCar dtor
 "car.load_carbin_path" = 0x82237E00                  # reads std::string media_name at CCar+11892
-"car.sync_to_presentation" = 0x821F93D8              # pushes physics & dirt to CCarPresentation/CoherentPoseRing
+"car.sync_to_presentation" = 0x821F93D8              # pushes physics, dirt & brake/reverse lights (vt+172/+176) to CCarPresentation
+"car.update_brake_flag" = 0x822091F8                 # updates CCar+14430 brake light u8 flag and CCar+14496 steer wheel angle
+"car.update_audio" = 0x821FA888                      # pushes ICarDynamics RPM/gear/load/PosTorque/NegTorque (vt+1096) to ICarAudio
 "car.update_transform" = 0x82237608                  # race car transform sync
 "car.dynamics_vtable" = 0x820A2F5C                   # ICarDynamics / CCarDynamics vtable (296 slots)
+"car.dynamics_get_engine_load" = 0x821EC738          # ICarDynamics[274] (+1096): returns f32 [-1..1] at dyn+396 (PosTorque/NegTorque)
+"car.dynamics_get_boost_raw" = 0x827422E0            # returns f32 raw forced-induction boost at dyn+356 (normalized by dyn+1828)
+"car.dynamics_capture_replay" = 0x82743430           # CCarDynamics replay snapshot capture (confirms +324,+356,+360,+364,+396,+408,+1916)
 "car.dynamics_get_origin_matrix" = 0x82741F78        # ICarDynamics[147]: CG + R * local_origin_offset (dyn-2064)
 "car.dynamics_get_origin_inner" = 0x822068B8         # inner CG + R * local_origin_offset builder (r3=CPhysicsBody)
 "math.transform_point_add" = 0x82202020              # out = pos_CG + RotateVec3Rows(R, local_offset)
@@ -71,12 +79,22 @@ sha256_prefix = "aa15372c"
 "car.presentation_set_gauge_tex" = 0x82592530        # ICarPresentation::SetDigitalGaugeTexture (vt+208 -> pres+4564)
 "car.presentation_detach_part" = 0x82595730          # vt+52 -> sub_8281D7A8 (detach bumpers/wings/etc.)
 "car.presentation_deform_mesh" = 0x8258DC88          # vt+88 -> sub_8281C3C8 (mesh deformation)
+"car.presentation_set_wheel_transform" = 0x821FC6C0  # vt+100: stores M_4368 * M_wheel at pres+144+w*64 and pres+976+w*64
+"car.presentation_set_wheel_transform_b" = 0x821FCA20 # vt+108: secondary wheel/hub transform setter
+"car.presentation_set_steer_wheel_angle" = 0x825910E8 # vt+116: tail-calls sub_8258F250(pres, f1, 0)
+"car.presentation_set_steer_wheel_impl" = 0x8258F250  # stores steer_wheel_rad f32 at pres+4640
+"car.presentation_set_dirt" = 0x8258DFE8              # vt+184/+188: clamps [0,1] -> carModel+1204
+"car.presentation_set_brake_light" = 0x8258D6F0      # vt+172: writes brakeAmount f32 -> carModel+16100
+"car.presentation_set_reverse_light" = 0x8258D708    # vt+176: writes reverseAmount f32 -> carModel+16104
 "car.presentation_shatter_glass" = 0x82594AE0        # vt+96 -> sub_8258ED00 (glass shatter)
 "car.model_vtable" = 0x82001E1C                      # CCarModel vtable (at pres+4872)
 "car.model_draw" = 0x8280BAF0                        # CCarModel::Draw (attached chassis at carModel+976, detached at part+176)
+"car.model_upload_constants" = 0x8280D400            # uploads carModel+16100 (brake) & +16104 (reverse) to PS c198 (brakeReverseAmount)
 "car.model_bind_samplers" = 0x8280E148               # binds mirrorSampler (carModel+15424) & digitalGaugeSampler (+15460)
 "car.model_resolve_fxl_params" = 0x8282F720          # resolves "mirrorSampler" (+200) & "digitalGaugeSampler" (+204)
 "car.showroom_position" = 0x8230E880                 # showroom CarPositioning ground-resting transform builder
+"car.showroom_build_steer_matrix" = 0x8230E660       # builds Y-rotation (cos,0,-sin)/(sin,0,cos) for front wheel steer (f2 clamped to car_pos+2472)
+"car.showroom_set_steering" = 0x8230F168             # clamps f1 to [-car_pos+2488,+car_pos+2488] and calls pres->vt[29] (+116)
 "livery.car_livery_res_vtable" = 0x820A437C          # CCarLiveryResource vtable
 "livery.car_livery_vtable" = 0x820A4280              # CCarLivery vtable
 "livery.vtable" = 0x820A4AA8                         # CLivery vtable
@@ -224,9 +242,111 @@ sha256_prefix = "aa15372c"
 "gauge.analog_vtable" = 0x8202F0BC                   # CAnalogGauge vtable (child UI4 control)
 "gauge.cockpit_light_vtable" = 0x8202FE54            # CCockpitLight vtable (child UI4 control, state +60)
 "ui.ui4_singleton" = 0x82C76C1C                      # *(u32*)0x82C76C1C = CUserInterface4* (+124 gauge resolve target)
+"ui.ui4_vtable" = 0x8209DF3C                         # CUserInterface4 vtable (singleton via sub_827017E8)
+"ui.ui4_get_singleton" = 0x827017E8                  # returns *(CUserInterface4**)0x82C76C1C
+"ui.ui4_render" = 0x82701FA0                         # CUserInterface4::Render(u32 passMode) slot [38]; passMode==1 routes 512x288 DigitalGaugeTexture RTT
 "ui.ui4_register_gauge_rt" = 0x82702580              # slot 39 (+156): stores DigitalGaugeTexture handle at UI4+124
 "ui.ui4_update" = 0x82703C18                         # UI4 update entry
 "ui.ui4_custom_render" = 0x8242A2C0                  # UI4 custom renderer
+
+# Wave P2-5 Anark Gameface 4.0.7 (UI4) Fixed-Function, Overlay & Custom Renderers (FM3 UC 46-slot single-bank, gamma2_encode=false)
+"ui4.ff_vtable" = 0x82002A04                         # CFixedFunctionRendererX360 vtable (46 slots, single-bank, immediate D3D9 dev at +32)
+"ui4.ff_adapter_vtable" = 0x82011D54                 # CRenderAdapterLink proxy vtable
+"ui4.ff_iface_vtable" = 0x82011674                   # IFixedFunctionRenderer vtable
+"ui4.ff_color_op_table" = 0x82BF8330                 # .data single-bank g_ColorTextureStages float4 lookup table
+"ui4.ff_alpha_op_table" = 0x82BF83B0                 # .data single-bank g_AlphaTextureStages float4 lookup table
+"ui4.ff_decl_init" = 0x827AE578                      # CFixedFunctionRendererX360Decl init (32B: POS3 +0, NORM3 +12, UV2 +24)
+"ui4.ff_prerender" = 0x8226A8E8                      # [0] PreRender (nullsub)
+"ui4.ff_clear_zbuffer" = 0x827ADE88                  # [1] ClearZBuffer(r4=u8 clear_stencil): if *(self+32)!=0 && *(u8*)(self+948)==0 calls d3d_dev->Clear(+92, 0, 0, flags=0x10|(stencil?0x20:0), *(self+36), z=0.0f, 0); always sets *(u8*)(self+948)=0
+"ui4.ff_set_clear_color" = 0x827D9950                # [2] SetClearColor
+"ui4.ff_save_d3d_state" = 0x827AE238                 # [3] SaveD3DState
+"ui4.ff_restore_d3d_state" = 0x827AFB10              # [4] RestoreD3DState: calls sub_827AF370 (WVP/WV/World consts), d3d_dev->vtbl[14](+56) SetViewport, AddLight loop (sub_827AF6F8), sub_82799158 (light count), *(u8*)(self+949)=1; does NOT emit D3DRS_* (those come from D3DXEffect technique passes +952/+956/+960)
+"ui4.ff_begin_render" = 0x827AE110                   # [5] BeginRender: sets *(u8*)(self+948)=1 (skip 1st ClearZBuffer), *(u8*)(self+1201)=1, caches 3 D3DXEffect technique handles +952/+956/+960, calls d3d_dev->vtbl[39](+156) & self->vtbl[4](+16); live grid.fh1dump #1872..#1939 confirms Z=on/wr(greater), alphaTest=on(greater,0), blend=0x010B0706(op=0), cull=back(FF)/none(text)
+"ui4.ff_end_render" = 0x827AEBE0                     # [6] EndRender
+"ui4.ff_set_render_state" = 0x827ADF08               # [7] SetRenderState: tail-forwards to d3d_dev->vtbl[5](+20, state, value)
+"ui4.ff_set_sampler_state" = 0x827ADF38              # [9] SetSamplerState
+"ui4.ff_set_stream_source2" = 0x82826988             # [11] SetStreamSource (2-param)
+"ui4.ff_set_stream_source3" = 0x827ADF68             # [12] SetStreamSource (3-param)
+"ui4.ff_set_vertex_decl" = 0x827AE730                # [13] SetVertexDeclaration
+"ui4.ff_clear_stream_source" = 0x827ADF80            # [14] ClearStreamSource
+"ui4.ff_set_indices" = 0x827ADF98                    # [15] SetIndices
+"ui4.ff_clear_indices" = 0x827ADFB0                  # [16] ClearIndices
+"ui4.ff_draw_prep" = 0x827AF5C8                      # DrawPrep / UpdateShaders helper (6-reg g_Material, 56-reg 8x7 g_Lights, c0 viewportSize snap)
+"ui4.ff_draw_indexed_prim" = 0x827AF638              # [17] DrawIndexedPrimitive
+"ui4.ff_draw_prim" = 0x827AF680                      # [18] DrawPrimitive
+"ui4.ff_draw_mesh" = 0x827AF6C0                      # [19] DrawMesh -> sub_827AF5C8 + sub_8270A980(CMesh*, d3d_dev, subset_idx)
+"ui4.cmesh_draw" = 0x8270A980                        # CMesh::DrawMesh (+0 vtx_cnt, +4 subset_cnt, +48 D3DVB stride 32, +80 subsets[] stride 36)
+"ui4.cmesh_vtable" = 0x820F4594                      # CMesh vtable
+"ui4.ctex_res_vtable" = 0x820F3214                   # CTextureResource vtable
+"ui4.ctex_res_load" = 0x827859B8                     # CTextureResource::Load (+100 type, +104 source_kind==1 file, +108 28B std::string path)
+"ui4.race_render_pass_dispatch" = 0x821F5DE8         # gates CUserInterface4::Render(passMode=1) on (cam==2 || session+364!=0) && *(ui4+152)!=0
+"ui4.ff_set_predication" = 0x827ADFC8                # [20] SetPredication
+"ui4.ff_enable_manual_pred" = 0x821E35A8             # [21] EnableManualPredication
+"ui4.ff_reset_lights" = 0x827AEC88                   # [22] ResetLights
+"ui4.ff_add_light" = 0x827AFBC8                      # [23] AddLight (up to 8 lights x 7 float4 regs, no sRGB decode)
+"ui4.ff_set_material" = 0x827AF950                   # [24] SetMaterial (6-reg g_Material, no sRGB decode / no gamma2 sqrt)
+"ui4.ff_set_texture" = 0x827AECE0                    # [25] SetTexture
+"ui4.ff_clear_texture" = 0x827AEE98                  # [26] ClearTexture
+"ui4.ff_set_tex_color_op" = 0x827AEF60               # [27] SetTextureColorOp
+"ui4.ff_set_tex_alpha_op" = 0x827AF108               # [28] SetTextureAlphaOp
+"ui4.ff_set_tex_saturation" = 0x827AF278             # [29] SetTextureSaturation (BT.709-2 0.2125/0.7154/0.0721)
+"ui4.ff_set_tex_transform" = 0x827AF2F0              # [31] SetTextureTransform
+"ui4.ff_clear_textures" = 0x827ADB18                 # [32] ClearTextures
+"ui4.ff_draw_text" = 0x827AE880                      # [33] DrawText (TextRenderInfo: +0 28B font_name, +28 28B wstring, +56 style_id, +108 u32 size_px)
+"ui4.ff_measure_text" = 0x827AEA70                   # [34] MeasureText
+"ui4.ff_measure_text_wrapped" = 0x827AEB18           # [35] MeasureTextWrapped
+"ui4.ff_set_world" = 0x827ADB70                      # [36] SetWorldTransform (+1008)
+"ui4.ff_set_view" = 0x827ADBD8                       # [37] SetViewTransform (+1072)
+"ui4.ff_set_proj" = 0x827ADC40                       # [38] SetProjTransform (+1136)
+"ui4.ff_get_world" = 0x827ADCA8                      # [39] GetWorldTransform
+"ui4.ff_get_view" = 0x827ADCE0                       # [40] GetViewTransform
+"ui4.ff_get_proj" = 0x827ADD18                       # [41] GetProjTransform
+"ui4.ff_set_viewport" = 0x827AE010                   # [42] SetViewport
+"ui4.ff_reset" = 0x827AE028                          # [43] Reset
+"ui4.ff_initialize" = 0x827AE830                     # [44] Initialize
+"ui4.ff_delete_render_data" = 0x827ADE30             # [45] DeleteRenderData
+"ui4.ctexture_vtable" = 0x820F448C                   # CTexture vtable (*(h+28) state +36==4 && +40==4; *(tex+4) = IDirect3DTexture9*)
+"ui4.overlay_vtable" = 0x820F58C4                    # COverlayRenderer vtable (23 slots; 2/2 shader byte-identical to FH1/FH2)
+"ui4.overlay_deferred_vtable" = 0x82011B64           # COverlayRendererDeferred vtable
+"ui4.overlay_decl_init" = 0x827AC958                 # COverlayRendererDecl init (16B: POS3 +0, D3DCOLOR +12, no UV!)
+"ui4.overlay_set_viewport" = 0x827AAF28              # [5] COverlayRenderer::SetViewport (copies 24B D3DVIEWPORT9 to +108)
+"ui4.overlay_set_global_rot" = 0x827AAF60            # [6] COverlayRenderer::SetGlobalRotation (+168 f32)
+"ui4.overlay_set_global_offset" = 0x827AAF68         # [7] COverlayRenderer::SetGlobalOffset (+165 u8)
+"ui4.overlay_set_global_z" = 0x827AB028              # [8] COverlayRenderer::SetGlobalZPlaneToRender (+172 f32)
+"ui4.overlay_update_transform" = 0x827AB038          # COverlayRenderer ortho/rotation matrix builder (+192 row-major HLSL M_c)
+"ui4.overlay_scale_width" = 0x827AAF80               # COverlayRenderer width unit conversion (NDC <-> pixel via +108 viewport)
+"ui4.overlay_conv_point" = 0x827AB3D8                # COverlayRenderer point conversion (NDC <-> pixel via +108 viewport)
+"ui4.overlay_begin_render" = 0x827AC670              # [11] COverlayRenderer::BeginRender (calls sub_827AB038, sets blend/z states)
+"ui4.overlay_end_render" = 0x827AB7A0                # [12] COverlayRenderer::EndRender
+"ui4.overlay_render_line" = 0x827AC2A0               # [13] COverlayRenderer::RenderLine -> sub_827ABAD0
+"ui4.overlay_render_quad" = 0x827AC898               # [14] COverlayRenderer::RenderQuad -> sub_827ABAD0 (fill) / sub_827AC4B8 (outline)
+"ui4.overlay_render_quad_filled" = 0x827ABAD0        # COverlayRenderer filled quad emitter (D3DPT_TRIANGLEFAN 4x16B via BeginVertices)
+"ui4.overlay_render_quad_outlined" = 0x827AC4B8      # COverlayRenderer outlined quad emitter (D3DPT_TRIANGLESTRIP 10x16B)
+"ui4.overlay_render_circle" = 0x827AC480             # [15] COverlayRenderer::RenderCircle -> sub_827ABED8 (fill) / sub_827AC058 (outline)
+"ui4.overlay_render_circle_filled" = 0x827ABED8      # COverlayRenderer filled circle emitter (D3DPT_TRIANGLEFAN (N+2)x16B)
+"ui4.overlay_render_circle_outlined" = 0x827AC058    # COverlayRenderer outlined circle emitter (D3DPT_TRIANGLESTRIP 2*(N+1)x16B)
+"ui4.overlay_render_rounded_line" = 0x827AB7F8       # [16] COverlayRenderer::RenderRoundedLine
+"ui4.overlay_render_linestrip" = 0x827ACFF0          # [17] COverlayRenderer::RenderLineStrip (D3DPT_TRIANGLESTRIP border+fill 16B)
+"ui4.overlay_setup_cmdbuf" = 0x827AD7B0              # [18] COverlayRenderer::SetupCommandBuffer
+"ui4.overlay_release_cmdbuf" = 0x827ACF48            # [19] COverlayRenderer::ReleaseCommandBuffer
+"ui4.overlay_record_begin" = 0x827ACBD8              # [20] COverlayRenderer::RecordBegin (+292 = 1)
+"ui4.overlay_record_end" = 0x827AC5D0                # [21] COverlayRenderer::RecordEnd (+292 = 0)
+"ui4.overlay_play_cmdbuf" = 0x827ACD20               # [22] COverlayRenderer::PlayCommandBuffer(cmdbuf_id, f1=dx_ndc, f2=dy_ndc)
+"d3d.begin_vertices" = 0x82A0EB40                    # D3DDevice_BeginVertices(dev, prim_type, vtx_count, stride) -> ring write VA
+"d3d.end_vertices" = 0x82A0EB30                      # D3DDevice_EndVertices(dev): *(dev+48) = *(dev+13444)
+"ui4.custom_movie_vtable" = 0x82017FDC               # CUIMovieRenderer vtable
+"ui4.custom_present_vtable" = 0x8201AB84             # CUI4PresentationRenderer vtable (21 slots)
+"ui4.custom_present_deferred_vtable" = 0x8201AA54    # CUI4PresentationRenderer deferred vtable
+"ui4.custom_present_render_rtt" = 0x823225D8         # [16] CUI4PresentationRenderer::RenderViewToTexture
+"ui4.custom_present_view_vtable" = 0x82033788        # CUI4PresentationViewRenderer vtable
+"ui4.custom_livery_vtable" = 0x820A4ACC              # CLiveryRenderManager vtable (16 slots)
+"ui4.custom_livery_deferred_vtable" = 0x82011F4C     # CLiveryRenderManager deferred vtable
+"ui4.font_r1_vtable" = 0x820F55D0                    # CR1Font vtable (slot [1] = sub_827A7D38 DrawText)
+"ui4.font_r1_draw_text" = 0x827A7D38                 # CR1Font::DrawText (reads TextRenderInfo+28 28B wstring: +32 buf/ptr, +48 len, +52 cap)
+"ui4.font_r1_apply_style" = 0x827A7980               # CR1Font style setup (reads TextRenderInfo+108 signed/u32 size_px -> fcfid)
+"ui4.thumbnail_table" = 0x82B9F908                   # UIThumbnail table
+"ui4.thumbig_table" = 0x82B9F90C                     # UIThumBig table
+"ui4.gauge_telemetry_update" = 0x823593E0            # CDigitalGauge@ForzaUI telemetry update (30 slots, VT=0x820217E4)
 "mirror.init_rt" = 0x827FC5E0                        # creates 384x128 mirror RT + camera (fovY=15 deg, aspect=4.5, zn=0.2, zf=5000)
 "mirror.update_camera" = 0x827FC7B8                  # updates mirror view: eye = pos + (0,1,0) - 0.75*fwd, look=-fwd
 "mirror.build_view_matrix" = 0x827FBD50              # builds mirror LH view matrix from car 4x4 (called by sub_827FC7B8)
@@ -253,7 +373,13 @@ sha256_prefix = "aa15372c"
 "audio.engine_set_duck" = 0x827E8A00                 # CAudioEngine slot +628: sets *(f32*)(ae+1432) directly (restored to 1.0f in sub_82230B58)
 "audio.engine_start_duck" = 0x827E8A08               # CAudioEngine timed duck fade (+1436=dur, +1424=start, +1428=target, resets timer +1336)
 "audio.music_set_duck" = 0x827EE538                  # CMusic::SetDuckGain (sets *(f32*)(music+948), multiplied into layers 1 & 2 in sub_827F0250)
-"audio.music_update" = 0x827F0250                    # CMusic::Update (multiplies in-race music layers 1 & 2 by *(f32*)(music+948))
+"audio.music_ctor" = 0x827EF868                      # CMusic ctor (vtbl 0x820FD10C, 4 playlists +12, 4 active ISound* +108, 4 active SongEntry +124)
+"audio.music_load_playlist" = 0x827F0760             # CMusic::LoadPlaylist XML parser (180B SongEntry stride; pushes to +12+layer*24)
+"audio.music_pick_next" = 0x827EFAA0                 # CMusic::PickNextTrack (selects unplayed SongEntry, copies via sub_827EF048 to +124+layer*180)
+"audio.music_start_intro" = 0x827F0110               # CMusic::StartIntro (opens SongEntry+112 intro .xma into CMusic+844 when +848 != 0)
+"audio.music_play_song" = 0x827EFCE8                 # CMusic::PlaySong (opens BE std::string filename at SongEntry+144 via stream vt+144)
+"audio.music_song_copy" = 0x827EF048                 # SongEntry::operator= (180B: strings +0/+28/+56/+84/+112/+144, intro_off +172, flags +176..+178)
+"audio.music_update" = 0x827F0250                    # CMusic::Update (multiplies in-race music layers 1 & 2 by *(f32*)(music+948); advances +8 active layer)
 "hud.c321_singleton" = 0x82C37534                    # *(u32*) = C321Component* (live 3-2-1 / GO! countdown)
 "hud.c321_vtable" = 0x820017C4                       # C321Component vtable
 "hud.c321_ctor" = 0x822E5E98                         # C321Component constructor (stores singleton at 0x82C37534)
@@ -268,6 +394,20 @@ sha256_prefix = "aa15372c"
 # Verified FM3 UC v0.0.0.8 struct byte offsets
 # ---------------------------------------------------------------------------
 [offsets]
+
+# CMusic (*(CAudioManager + 8), vtbl 0x820FD10C) & SongEntry (stride 180B)
+"music.active_playlist" = 8                          # u32: active playlist/layer index [0..3] (sub_827F0250, sub_827EFAA0, sub_827EFCE8)
+"music.playlists_vec" = 12                           # 4 x 24B std::vector<SongEntry> (begin +0, end +4, cap +8)
+"music.active_sounds" = 108                          # 4 x ISound* active layer handles (no elapsed ms in CMusic)
+"music.active_songs" = 124                           # 4 x 180B currently playing SongEntry (layer*180)
+"music.song_stride" = 180                            # sizeof(SongEntry)
+"music.song_intro_filename" = 112                    # 28B BE MSVC std::string intro .xma (CMusic+236+layer*180; sub_827F0110)
+"music.song_filename" = 144                          # 28B BE MSVC std::string stream path (CMusic+268+layer*180; sub_827EFCE8 r5)
+"music.song_intro_offset" = 172                      # u32 copied in sub_827EF048
+"music.song_played" = 178                            # u8 played flag set in sub_827EFAA0
+"music.intro_sound" = 844                            # ISound* active intro .xma handle (sub_827F0110)
+"music.main_sound" = 848                             # ISound* active main .xma handle (sub_827F0110 / sub_827EFA00)
+"music.duck_gain" = 948                              # f32 (0x3B4) multiplied into layers 1 & 2 in sub_827F0250
 
 # CRaceSession
 "race_session.cars_begin" = 116                      # std::vector<CCar*> begin
@@ -305,7 +445,9 @@ sha256_prefix = "aa15372c"
 "car.lap_dirty_c" = 14070                            # u8 lap-dirty flag C
 "car.tyre_thermal_thresholds" = 14076                # 4x f32 HUD tyre heat thresholds
 "car.body_dirt" = 14336                              # 0x3800 f32
+"car.brake_light_flag" = 14430                       # 0x385E u8 authoritative brake light active (sub_822091F8 -> sub_821F93D8)
 "car.digital_gauge_ctrl" = 14476                     # 0x388C CDigitalGauge*
+"car.steer_wheel_angle" = 14496                      # 0x38A0 f32 damped wheel angle (sub_822091F8 -> sub_821F93D8 -> vt[29] pres+4640)
 
 # ICarDynamics (relative to dyn = *(CCar + 11152); CPhysicsBody = dyn - 2400)
 "dynamics.physics_body_delta" = -2400                # CPhysicsBody = dyn - 2400
@@ -398,6 +540,8 @@ sha256_prefix = "aa15372c"
 "car_model.materials" = 3680                         # CCarMaterial[0..13] copy
 "car_model.mirror_tex" = 15424                       # 32B CTextureHandle -> "mirrorSampler"
 "car_model.digital_gauge_tex" = 15460                # 0x3C64 32B CTextureHandle -> "digitalGaugeSampler" (submat == 16u)
+"car_model.brake_amount" = 16100                     # 0x3EE4 f32 -> PS c198.x (brakeReverseAmount.x; drives taillightL/R & winga 3rd brake)
+"car_model.reverse_amount" = 16104                   # 0x3EE8 f32 -> PS c198.y (brakeReverseAmount.y)
 "car_model.submodels_vec" = 33668                    # 0x8384 std::vector<8B{CCarSubModel*, ...}> (+12 begin, +16 end)
 "car_submodel.is_detached" = 28                      # u8
 "car_submodel.is_broken" = 29                        # u8
@@ -409,8 +553,9 @@ sha256_prefix = "aa15372c"
 "tex_res.ctexture_ptr" = 184                         # CTexture* (FM3=+184 vs FH1=+168, verified sub_82249590)
 "ctexture.d3d9_tex_ptr" = 4                          # IDirect3DTexture9* (verified sub_827854B8)
 "d3d9_tex.fetch_w0" = 28                             # Xenos fetch dword 0 (tiled bit 31, pitch_px bits 22..30 * 32)
-"d3d9_tex.fetch_w2" = 36                             # Xenos fetch dword 2 (base &~0xFFF, endian 6..7, fmt 0..5)
-"d3d9_tex.fetch_w3" = 40                             # Xenos fetch dword 3 (width-1 bits 0..12, height-1 bits 13..25)
+"d3d9_tex.fetch_w1" = 32                             # Xenos fetch dword 1 (base &~0xFFF, endian 6..7, fmt 0..5)
+"d3d9_tex.fetch_w2" = 36                             # Xenos fetch dword 2 (size.2d: width-1 bits 0..12, height-1 bits 13..25; sub_824AC6D0)
+"d3d9_tex.fetch_w3" = 40                             # Xenos fetch dword 3 (swizzle, exp_adjust, filter, border_size bit 31; sub_824AC6D0)
 
 # FM3 CoherentPoseRing (*(0x82C78D50))
 "pose_ring.seq" = 0                                  # u32 tick sequence
@@ -568,7 +713,47 @@ sha256_prefix = "aa15372c"
 "skidmarks.ib_write" = 80304                         # 0x139B0 u32
 
 # UI4 & Audio Engine
-"ui4.gauge_resolve_target" = 124                     # 0x7C DigitalGaugeTexture handle
+"ui4.gauge_resolve_target" = 124                     # 0x7C 32B TResourceHandle<CTextureResource> (512x288 A8R8G8B8 DigitalGaugeTexture RTT)
+"ui4.gauge_rtt_active" = 152                         # 0x98 *(ui4+124+28) CTextureResource* non-zero when car has Dash_*.zip DigitalGaugeTexture RTT
+"ui4.cmesh_vertex_count" = 0                         # CMesh +0 u32 vertex_count (verified sub_8270A980)
+"ui4.cmesh_subset_count" = 4                         # CMesh +4 u32 subset_count (0 => non-indexed DrawPrimitive)
+"ui4.cmesh_d3d_vb" = 48                              # CMesh +48 embedded D3DVertexBuffer (stride 32B)
+"ui4.cmesh_subsets_ptr" = 80                         # CMesh +80 subsets[] array pointer (stride 36B)
+"ui4.cmesh_subset_stride" = 36                       # sizeof(CMeshSubset): +0 u32 index_count, +4 embedded D3DIndexBuffer
+"ui4.cmesh_subset_index_count" = 0                   # CMeshSubset +0 u32 index_count
+"ui4.cmesh_subset_d3d_ib" = 4                        # CMeshSubset +4 embedded D3DIndexBuffer
+"ui4.ff_d3d_device" = 32                             # immediate IDirect3DDevice9* on CFixedFunctionRendererX360
+"ui4.ff_fx_table" = 944                              # FX shader table pointer
+"ui4.ff_dirty_flag" = 949                            # u8 shader/const dirty flag
+"ui4.ff_blur_flag" = 950                             # u8 3-tap blur technique flag
+"ui4.ff_spec_flag" = 951                             # u8 specular lighting flag
+"ui4.ff_world_matrix" = 1008                         # 64B row-major float4x4 World matrix (single-bank!)
+"ui4.ff_view_matrix" = 1072                          # 64B row-major float4x4 View matrix
+"ui4.ff_proj_matrix" = 1136                          # 64B row-major float4x4 Proj matrix
+"ui4.ff_vtx_stride" = 32                             # CFixedFunctionRendererX360Decl stride (POS3+NORM3+UV2)
+"ui4.overlay_vtx_stride" = 16                        # COverlayRendererDecl stride (POS3 +0, D3DCOLOR +12, NO UV in FM3!)
+"ui4.overlay_viewport" = 108                         # COverlayRenderer +108 embedded 24B D3DVIEWPORT9 (X,Y,W,H,MinZ,MaxZ)
+"ui4.overlay_use_z" = 164                            # COverlayRenderer +164 u8 use_z_buffer (sub_827AC670)
+"ui4.overlay_use_rot" = 165                          # COverlayRenderer +165 u8 use_global_rotation (sub_827AAF68 / sub_827AB038)
+"ui4.overlay_global_rot" = 168                       # COverlayRenderer +168 f32 global_rotation_rad (sub_827AAF60)
+"ui4.overlay_global_z" = 172                         # COverlayRenderer +172 f32 global_z_plane (sub_827AB028)
+"ui4.overlay_d3d_device" = 176                       # COverlayRenderer +176 IDirect3DDevice9* main device
+"ui4.overlay_transform" = 192                        # COverlayRenderer +192 64B row-major HLSL M_c (sub_827AB038 / sub_827ACD20)
+"ui4.overlay_cmdbuf_device" = 288                    # COverlayRenderer +288 IDirect3DDevice9* command-buffer recording device
+"ui4.overlay_is_recording" = 292                     # COverlayRenderer +292 u8 recording flag (RecordBegin=1 / RecordEnd=0)
+"d3d9_dev.ring_ptr" = 48                             # IDirect3DDevice9 +48 active ring write cursor (sub_82A0EB30)
+"d3d9_dev.pending_ring_ptr" = 13444                  # IDirect3DDevice9 +13444 BeginVertices pending ring cursor (sub_82A0EB30)
+"ui4.ctex_handle_res" = 28                           # *(h+28) -> CTextureResource*
+"ui4.ctex_res_state_a" = 36                          # CTextureResource +36 == 4 ready
+"ui4.ctex_res_state_b" = 40                          # CTextureResource +40 == 4 ready
+"ui4.ctex_res_type" = 100                            # CTextureResource +100 u32 type (1=2D, 2=cube/vol; sub_827859B8)
+"ui4.ctex_res_source_kind" = 104                     # CTextureResource +104 u32 source_kind (1=file VFS path; sub_827859B8)
+"ui4.ctex_res_vfs_path" = 108                        # CTextureResource +108 28B MSVC std::string (+112 SSO/ptr, +128 len, +132 cap)
+"ui4.ctex_d3d_tex" = 4                               # *(CTexture + 4) = IDirect3DTexture9*
+"ui4.text_font_name" = 4                             # TextRenderInfo +0 28B std::string (+4 SSO/ptr, +20 len, +24 cap)
+"ui4.text_wstring" = 28                              # TextRenderInfo +28 28B UTF-16BE std::wstring (+32 SSO/ptr, +48 len, +52 cap; sub_827A7D38)
+"ui4.text_style_id" = 56                             # TextRenderInfo +56 u32 style_id
+"ui4.text_size_px" = 108                             # TextRenderInfo +108 i32/u32 integer size_px (NOT f32; sub_827AE880 & sub_827A7980)
 "audio_engine.fmod_event_sys" = 96                   # 0x60 FMOD::EventSystem*
 "audio_engine.fmod_sys" = 100                        # 0x64 FMOD::System*
 "audio_engine.master_volume" = 212                   # 0xD4 f32
@@ -582,6 +767,7 @@ sha256_prefix = "aa15372c"
 "audio_engine.world_fade_target" = 1428              # 0x594 f32 (sub_827E8A08 target gain)
 "audio_engine.world_fade_scalar" = 1432              # 0x598 f32 (current duck/fade scalar, multiplied into driving getters sub_827E7B10..B70)
 "audio_engine.world_fade_duration" = 1436            # 0x59C f32 (sub_827E8A08 fade duration seconds)
+"audio_engine.sfx_slider_flag" = 1440                # 0x5A0 u8 (sub_827E7B40: !=0 uses +1016 sfx slider, ==0 falls back to +1012 tire slider)
 "audio_engine.is_in_game" = 1441                     # 0x5A1 u8 (sub_827E7AC0 / sub_827E7AC8)
 "music.playlist_index" = 8                           # i32 (0=UI, 1=RaceL1, 2=RaceL2, 3=UI2)
 "music.master_scale" = 948                           # 0x3B4 f32 (sub_827EE538, applied to layers 1 & 2 in sub_827F0250)
@@ -594,3 +780,69 @@ sha256_prefix = "aa15372c"
 "c321.frozen_flag" = 24                              # u8 (!=0 holds remaining at duration_s)
 "c321.active_flag" = 25                              # u8 (1 while countdown running)
 "c321.finished_flag" = 26                            # u8 (1 once race starts / GO!)
+
+# ---------------------------------------------------------------------------
+# Verified FM3 UC v0.0.0.8 non-address RE findings (render states, assets, audio)
+# Clean-room summaries only (no disassembly/decompiled code or retail bytes).
+# ---------------------------------------------------------------------------
+#
+# 1. Xenos 0-based D3DRS_* render-state indices (verified via PPC vtbl+20/+24 & grid.fh1dump):
+#    40 = ZENABLE, 44 = ZFUNC ([6,7], plus 4=D3DCMP_GREATER in sub_827AC670),
+#    48 = ZWRITEENABLE, 56 = CULLMODE ([0=NONE, 2=CW, 6=CCW]),
+#    60 = ALPHABLENDENABLE, 64/84/88 = separate alpha blend,
+#    72 = SRCBLEND ([1,6]), 76 = DESTBLEND ([7]), 80 = BLENDOP ([0=ADD]),
+#    96 = ALPHATESTENABLE, 100 = ALPHAREF ([0,8,16,128]), 104 = ALPHAFUNC ([4,6]),
+#    108 = STENCILENABLE, 360 = SCISSORTESTENABLE.
+#    Negative result: indices 208 and 308 are NOT cull_mode or blend_op.
+#    Conversion to D3D9: ZFUNC/ALPHAFUNC = (v & 7) + 1; BLENDOP 0->1,1->2,2->4,3->5,4->3.
+#
+# 2. UI4 Xenos 2x MSAA backbuffer (verified via grid.fh1dump #1838..#2017):
+#    All 41 VectorFont draws (#1878..#1986, c254=(0.5,0,3.0,0.02)) and the minimap
+#    overlay (#1853..#1865, vp=193x186) render into RB_SURFACE_INFO=0x14010500
+#    (pitch=1280, msaa=2x). Matching VK_SAMPLE_COUNT_2_BIT + resolve lifted live
+#    FM3 compare=5 (with --cobalt_ui4_passive_capture=true) from 25.96/30.29 dB to
+#    55.49 dB (driving HUD + minimap) and 56.26 dB (Pause menu), SSIM 0.999997-0.999998.
+#
+# 3. Cockpit steering wheel, DriverHands, interior shaders, and AmalfiGP flags:
+#    - ACU_66_ARX01b_08: _cockpit.carbin steering_wheel bundles the steering column
+#      (dz=0.3311m > dy=0.1865m), flipping naive YZ PCA to 89.88 deg; actual mottled
+#      grip rim is z=[+0.1166,+0.1583], aspect=0.736 (butterfly), rad~0.1102m,
+#      matching carattribs.xml DriverHandsSteeringWheelOverride=0.220000 (diameter).
+#      OpenCockpit=1, Use10_2Animations=0, BodyScale=0.93,
+#      DriverHandsOffset=(0.196194,0.089304,-0.080228).
+#    - FOR_Fiesta_09: steering_wheel extracts tilt=24.94 deg, radius=0.1751m,
+#      butterfly=false; carattribs.xml Override=0, Use10_2Animations=0, OpenCockpit=0,
+#      HasPaddleShifter=0, HasNoHandBrake=0, BodyScale=1.05,
+#      DriverHandsOffset=(0.373602,0.326757,0.021973).
+#    - DriverHands Apendages*.fxobj FXLite defaults:
+#      Fabric: DiffuseColor=(0.55,0.55,0.55), AmbientAmt=0.10, DiffuseSpecularAmt=0.90,
+#              SpecularColor=(0.051,0.051,0.051), Glossiness=15.0, shadow floor=0.25
+#              (no diffuse sampler in PS).
+#      Piping: AmbientAmt=0.20, DiffuseSpecularAmt=0.80, UIColor_4113=(0.94,0.26,0.14).
+#      Logo:   AmbientAmt=0.50, DiffuseSpecularAmt=0.80.
+#      Suede:  AmbientAmt=0.10, DiffuseSpecularAmt=1.00, UIColor_3756=(0.345,0.345,0.345).
+#      Driver texture: Media/Cars/Driver/Driver.xds (512x512 DXT5 fmt=20 endian=1 tiled;
+#      64.1% texels at lum 0..31). GlobalCarAttribs.xml: DriverAmbient=0.10,
+#      DriverDiffuseScale=0.50, DriverSpecularScale=0.80, SteeringWheelAngleScale=0.75,
+#      DriverHeadAngleScale=0.40.
+#    - Cockpit shaders_v11.fxobj & Normal.xml:
+#      cockpit_bump_plastic/p0 and cockpit_leather/p0 output 1.0x diffuse (not FH1
+#      0.30x/0.50x) with zero prt_vis attenuation. Normal.xml MinShadowValue=1.50
+#      (cockpit_plastic, CockpitPlasticPaintScale=1.0) and 0.25 (cockpit_bump_plastic*,
+#      cockpit_leather*, cockpit_stitching*).
+#    - AmalfiGP/bin.zip flags (ANIM_FLAG_DIFF_SPEC_BUMP_2_noLM.fxobj and
+#      ANIM_FLAG_DIFF_SPEC_BUMP_SWING_2.fxobj): swap s0 and s1 relative to default
+#      track materials (s0=FlagBumpSampler, s1=Diffuse_TextureSampler Italian flag).
+#
+# 4. Retail FM3 audio banks, events, and ambience:
+#    - FSB3 (ver=0x30001): 166/379 retail FM3 .fsb banks (including FOR_Fiesta_09
+#      4N2_SVTF_Int.fsb and opponent cars) use 24B bank headers, tight packing,
+#      basic_headers (mode 0x0/0x2), and XMA2 seek chunks (u32==32).
+#    - Tires.fev: unified single-event layout, TireVelocity param (m/s), gameTire=1.0,
+#      EnginePlayer::master=0.60 (so FH1 kSfxTyreEventLevel=1.55 over-drove tyres by
+#      +8.24 dB; FM3 uses 0.60). 159/159 Tires.fsb subsounds are 16/22.05/24 kHz,
+#      requiring cubic resampling to avoid linear sinc^2 8-16 kHz droop.
+#    - CrownJewel.fev: under media/audio/tracks/<world>/<world>.fev; uses "PreRace"
+#      param and 2-layer opposite-panned Track2D/W2D_AMBGen (WAMB_COUNTRY_01 L /
+#      WAMB_COUNTRY_02 R).
+

@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -32,6 +33,9 @@
 
 #if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
 #include <shift/forzatech_audio_api.h>
+#include <shift/forzatech_audio_session_api.h>
+static_assert(SHIFT_FORZATECH_AUDIO_ABI_VERSION >= 10u,
+              "cobalt-shift native audio bridge requires ForzaTech Audio ABI v10+");
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -57,6 +61,10 @@ REXCVAR_DEFINE_STRING(
 REXCVAR_DEFINE_BOOL(
     cobalt_audio_audit, false, "Audio",
     "Log live guest CAudioDynamics snapshot transitions and native audio cue dispatches to JSONL")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(
+    cobalt_audio_telemetry_path, "", "Audio",
+    "Optional JSONL output path for per-frame paired audio stem & vehicle telemetry (Xenos vs Native)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(cobalt_music, true, "Audio", "Enable music playback").lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -95,6 +103,7 @@ struct AudioApi {
   decltype(&shift_audio_set_full_dynamic_range) set_full_dynamic_range = nullptr;
   decltype(&shift_audio_radio_press) radio_press = nullptr;
   decltype(&shift_audio_radio_select) radio_select = nullptr;
+  decltype(&shift_audio_radio_select_track) radio_select_track = nullptr;
   decltype(&shift_audio_set_radio_off) set_radio_off = nullptr;
   decltype(&shift_audio_trigger_ui) trigger_ui = nullptr;
   decltype(&shift_audio_play_ui_event) play_ui_event = nullptr;
@@ -112,8 +121,12 @@ struct AudioApi {
   decltype(&shift_audio_set_ambience_state) set_ambience_state = nullptr;
   decltype(&shift_audio_push_showcase) push_showcase = nullptr;
   decltype(&shift_audio_trigger_firework) trigger_firework = nullptr;
+  decltype(&shift_audio_set_pa_emitter) set_pa_emitter = nullptr;
   decltype(&shift_audio_render_stereo) render_stereo = nullptr;
   decltype(&shift_audio_get_stats) get_stats = nullptr;
+  decltype(&shift_audio_set_session_recording) set_session_recording = nullptr;
+  decltype(&shift_audio_copy_recent_pcm) copy_recent_pcm = nullptr;
+  decltype(&shift_audio_drain_missing_events) drain_missing_events = nullptr;
 
   bool Load() {
     if (handle) return true;
@@ -181,6 +194,8 @@ struct AudioApi {
         sym("shift_audio_set_full_dynamic_range"));
     radio_press = reinterpret_cast<decltype(radio_press)>(sym("shift_audio_radio_press"));
     radio_select = reinterpret_cast<decltype(radio_select)>(sym("shift_audio_radio_select"));
+    radio_select_track =
+        reinterpret_cast<decltype(radio_select_track)>(sym("shift_audio_radio_select_track"));
     set_radio_off = reinterpret_cast<decltype(set_radio_off)>(sym("shift_audio_set_radio_off"));
     trigger_ui = reinterpret_cast<decltype(trigger_ui)>(sym("shift_audio_trigger_ui"));
     play_ui_event =
@@ -210,8 +225,16 @@ struct AudioApi {
         reinterpret_cast<decltype(push_showcase)>(sym("shift_audio_push_showcase"));
     trigger_firework =
         reinterpret_cast<decltype(trigger_firework)>(sym("shift_audio_trigger_firework"));
+    set_pa_emitter =
+        reinterpret_cast<decltype(set_pa_emitter)>(sym("shift_audio_set_pa_emitter"));
     render_stereo = reinterpret_cast<decltype(render_stereo)>(sym("shift_audio_render_stereo"));
     get_stats = reinterpret_cast<decltype(get_stats)>(sym("shift_audio_get_stats"));
+    set_session_recording = reinterpret_cast<decltype(set_session_recording)>(
+        sym("shift_audio_set_session_recording"));
+    copy_recent_pcm =
+        reinterpret_cast<decltype(copy_recent_pcm)>(sym("shift_audio_copy_recent_pcm"));
+    drain_missing_events = reinterpret_cast<decltype(drain_missing_events)>(
+        sym("shift_audio_drain_missing_events"));
     if (!create || !destroy || !mount_and_open || !push_vehicle_frame || !render_stereo) {
       Unload();
       return false;
@@ -242,6 +265,7 @@ struct AudioApi {
     set_full_dynamic_range = nullptr;
     radio_press = nullptr;
     radio_select = nullptr;
+    radio_select_track = nullptr;
     set_radio_off = nullptr;
     trigger_ui = nullptr;
     play_ui_event = nullptr;
@@ -261,11 +285,63 @@ struct AudioApi {
     trigger_firework = nullptr;
     render_stereo = nullptr;
     get_stats = nullptr;
+    set_session_recording = nullptr;
+    copy_recent_pcm = nullptr;
+    drain_missing_events = nullptr;
   }
 };
 
 class AudioBridgeState {
  public:
+  void SetSessionRecordingEnabled(bool enabled) {
+    session_recording_enabled_.store(enabled, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (ctx_ && api_.set_session_recording) {
+      api_.set_session_recording(ctx_, enabled ? 1u : 0u);
+    }
+  }
+
+  uint32_t CopyRecentNativePcm(std::vector<float>& out, uint32_t max_frames,
+                               uint32_t* out_sample_rate) {
+    out.clear();
+    if (max_frames == 0u) return 0u;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!ctx_ || !api_.copy_recent_pcm) return 0u;
+    out.resize(static_cast<size_t>(max_frames) * 2u, 0.0f);
+    uint32_t sr = 48000u;
+    const uint32_t got = api_.copy_recent_pcm(ctx_, out.data(), max_frames, &sr);
+    out.resize(static_cast<size_t>(got) * 2u);
+    if (out_sample_rate) *out_sample_rate = sr;
+    return got;
+  }
+
+  uint32_t DrainSessionMissingEvents(std::vector<AudioSessionMissingEvent>& out,
+                                     uint32_t max_events) {
+    out.clear();
+    if (max_events == 0u) return 0u;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!ctx_ || !api_.drain_missing_events) return 0u;
+    std::vector<ShiftAudioMissingEvent> tmp(max_events);
+    const uint32_t n = api_.drain_missing_events(ctx_, tmp.data(), max_events);
+    out.reserve(n);
+    for (uint32_t i = 0u; i < n; ++i) {
+      AudioSessionMissingEvent ev{};
+      ev.category = tmp[i].category;
+      ev.count = tmp[i].count;
+      ev.first_frame = tmp[i].first_frame;
+      ev.last_frame = tmp[i].last_frame;
+      ev.car_id = tmp[i].car_id;
+      std::memcpy(ev.world_pos, tmp[i].world_pos, sizeof(ev.world_pos));
+      std::memcpy(ev.key, tmp[i].key, sizeof(ev.key));
+      std::memcpy(ev.detail, tmp[i].detail, sizeof(ev.detail));
+      ev.key[sizeof(ev.key) - 1u] = '\0';
+      ev.detail[sizeof(ev.detail) - 1u] = '\0';
+      out.push_back(ev);
+    }
+    return n;
+  }
+
+  std::atomic<bool> session_recording_enabled_{false};
   void Install(const MountConfig& mount) {
     std::lock_guard<std::mutex> lock(mutex_);
     mount_ = mount;
@@ -284,13 +360,88 @@ class AudioBridgeState {
       api_.destroy(ctx_);
       ctx_ = nullptr;
     }
+    if (telemetry_ofs_.is_open()) {
+      telemetry_ofs_.flush();
+      telemetry_ofs_.close();
+    }
+    telemetry_path_.clear();
     api_.Unload();
     installed_ = false;
+  }
+
+  void RecordAudioTelemetryLocked(const DrivingAudioInput& in, bool native_active) {
+    const std::string want = REXCVAR_GET(cobalt_audio_telemetry_path);
+    if (want.empty()) return;
+    if (want != telemetry_path_) {
+      if (telemetry_ofs_.is_open()) {
+        telemetry_ofs_.flush();
+        telemetry_ofs_.close();
+      }
+      std::error_code ec;
+      const auto p = std::filesystem::path(want);
+      if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+      telemetry_ofs_.open(p, std::ios::binary | std::ios::trunc);
+      telemetry_path_ = want;
+      telemetry_frame_ = 0u;
+    }
+    if (!telemetry_ofs_.is_open()) return;
+    float max_slip = 0.0f;
+    uint32_t max_surface = 0u;
+    for (int w = 0; w < 4; ++w) {
+      const float s = std::max(std::fabs(in.wheels[w].slip_ratio),
+                               std::fabs(in.wheels[w].slip_angle));
+      if (s > max_slip) {
+        max_slip = s;
+        max_surface = in.wheels[w].surface_index;
+      }
+    }
+    ShiftAudioStats st{};
+    const bool has_stats = (native_active && ctx_ && api_.get_stats && api_.get_stats(ctx_, &st) == 0);
+    const float peak = has_stats ? st.peak : 0.0f;
+    char line[896];
+    const bool armed = cobalt::guest_native::IsAudioDumpWavArmed();
+    const char* fmod_mode = cobalt::guest_native::IsFmodOutputLastNative() ? "native" : "guest";
+    const int n = std::snprintf(
+        line, sizeof(line),
+        "{\"frame\":%llu,\"native_audio\":%s,\"audio_dump_armed\":%s,\"fmod_mode\":\"%s\","
+        "\"valid_driving\":%s,\"in_race\":%s,\"paused\":%s,"
+        "\"rewinding\":%s,\"vo_ducking\":%s,\"world\":\"%s\",\"ribbon\":\"%s\",\"car\":\"%s\","
+        "\"rpm\":%.1f,\"redline_rpm\":%.1f,\"speed_mps\":%.3f,\"gear\":%d,\"throttle\":%.3f,"
+        "\"engine_torque\":%.3f,\"cockpit\":%s,"
+        "\"max_wheel_slip\":%.3f,\"surface_index\":%u,\"other_cars\":%u,\"peak\":%.4f,"
+        "\"bus_gains\":{\"engine\":%.2f,\"opponents\":%.2f,\"tyres\":%.2f,\"wind\":%.2f,"
+        "\"ambience\":%.2f,\"music\":%.2f}}\n",
+        static_cast<unsigned long long>(telemetry_frame_++),
+        native_active ? "true" : "false",
+        armed ? "true" : "false",
+        fmod_mode,
+        in.valid_driving ? "true" : "false",
+        in.in_race ? "true" : "false",
+        in.is_paused ? "true" : "false",
+        in.is_rewinding ? "true" : "false",
+        in.vo_ducking ? "true" : "false",
+        in.world_name.c_str(),
+        in.ribbon_name.c_str(),
+        in.car_media.c_str(),
+        in.rpm, in.redline_rpm, in.speed_mps, int(in.gear), in.throttle,
+        in.engine_torque, in.is_cockpit ? "true" : "false",
+        max_slip, max_surface, static_cast<unsigned>(in.other_cars.size()), peak,
+        REXCVAR_GET(cobalt_mix_engine) / 100.0f,
+        REXCVAR_GET(cobalt_mix_opponents) / 100.0f,
+        REXCVAR_GET(cobalt_mix_tyres) / 100.0f,
+        REXCVAR_GET(cobalt_mix_wind) / 100.0f,
+        REXCVAR_GET(cobalt_mix_ambience) / 100.0f,
+        REXCVAR_GET(cobalt_music) ? (REXCVAR_GET(cobalt_mix_music) / 100.0f) : 0.0f);
+    if (n > 0) {
+      telemetry_ofs_.write(line, std::min<std::streamsize>(n, sizeof(line) - 1));
+      if ((telemetry_frame_ & 15u) == 0u) telemetry_ofs_.flush();
+    }
   }
 
   void UpdateFromGuestScene(const DrivingAudioInput& in) {
     if (!REXCVAR_GET(cobalt_native_audio) || shutting_down_.load(std::memory_order_acquire)) {
       SetOwned(false);
+      RecordAudioTelemetryLocked(in, false);
       return;
     }
     if (!in.valid_driving) {
@@ -367,6 +518,8 @@ class AudioBridgeState {
     vf.is_paused = in.is_paused ? 1u : 0u;
     vf.is_cockpit = in.is_cockpit ? 1u : 0u;
     vf.camera_view = in.camera_view;
+    vf.engine_torque = in.engine_torque;
+    vf.has_engine_torque = in.has_engine_torque ? 1u : 0u;
     vf.is_electric = in.is_electric ? 1u : 0u;
     vf.time_of_day_hours = in.time_of_day_sec / 3600.0f;
     vf.engine_damage = in.engine_damage;
@@ -487,6 +640,7 @@ class AudioBridgeState {
         }
       }
       SyncMixAndRadioLocked(in);
+      SyncGuestAuthMixLocked(in);
     }
 
     const bool want_own =
@@ -502,6 +656,7 @@ class AudioBridgeState {
     if (own) {
       SyncGuestAudioIsolation(true);
     }
+    RecordAudioTelemetryLocked(in, own);
   }
 
   void SetWorld(const char* world_name, const char* ribbon_name, const float spawn_pos[3]) {
@@ -544,6 +699,12 @@ class AudioBridgeState {
 
   void TriggerCollision(float rel_speed_mps, const float pos[3], bool is_car_on_car, bool is_break,
                         int16_t surface_type_index, const char* prop_stem) {
+    diagnostics::RecordEvent(
+        "audio.forzatech_collision_trigger",
+        {{"rel_speed_mps", std::to_string(rel_speed_mps)},
+         {"is_car_on_car", is_car_on_car ? "1" : "0"},
+         {"is_break", is_break ? "1" : "0"},
+         {"surface_index", std::to_string(surface_type_index)}});
     if (!g_ready.load(std::memory_order_acquire) || !ctx_ || !api_.trigger_collision) return;
     api_.trigger_collision(ctx_, rel_speed_mps, pos, is_car_on_car ? 1u : 0u, is_break ? 1u : 0u,
                            surface_type_index, prop_stem);
@@ -712,14 +873,68 @@ class AudioBridgeState {
     };
     std::lock_guard<std::mutex> lock(isolator_mutex_);
     const bool was_isolated = guest_isolator_.IsIsolated();
-    (void)guest_isolator_.Sync(isolate, fm3_audio_c7::kAudioEngineSingleton, rd_u32, rd_f32,
-                               wr_f32);
+    // Keep guest FMOD categories unmuted in shadow mode while session recording's
+    // Xenos audio tap is active so audio_last10s_xenos.wav captures the full mix;
+    // fmod_output.cpp replaces speaker output with pure Native stereo PCM.
+    const bool effective_isolate = isolate && !cobalt::guest_native::IsXenosAudioTapEnabled();
+    (void)guest_isolator_.Sync(effective_isolate, fm3_audio_c7::kAudioEngineSingleton, rd_u32,
+                               rd_f32, wr_f32);
     cobalt::guest_native::SetGuestVoPassthroughActive(guest_isolator_.IsIsolated());
     if (was_isolated != guest_isolator_.IsIsolated()) {
       REXLOG_INFO("ForzaTech FM3 guest CAudioEngine selective isolation {} (ae={:08X})",
                   guest_isolator_.IsIsolated() ? "ENABLED (+0x400..+0x42C zeroed; UI/VO preserved)"
                                                : "RESTORED",
                   guest_isolator_.IsolatedEngineAddr());
+    }
+  }
+
+  void SyncGuestAuthMixLocked(const DrivingAudioInput& in) {
+    if (!ctx_ || !api_.sync_auth_mix) return;
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (!mem) return;
+    auto check_prot = [&](uint32_t addr, uint32_t size) -> bool {
+      if (addr < 0x00010000u || addr >= 0xE0000000u || size == 0u || addr + size < addr) {
+        return false;
+      }
+      auto* heap = mem->LookupHeap(addr);
+      if (!heap) return false;
+      uint32_t prot = 0u;
+      return heap->QueryProtect(addr, &prot) &&
+             (prot & rex::memory::kMemoryProtectRead) == rex::memory::kMemoryProtectRead;
+    };
+    auto rd_u32 = [&](uint32_t addr, uint32_t& out) -> bool {
+      if (!check_prot(addr, 4u)) return false;
+      const uint8_t* p = mem->TranslateVirtual<const uint8_t*>(addr);
+      if (!p) return false;
+      uint32_t v = 0u;
+      std::memcpy(&v, p, sizeof(v));
+      out = rex::byte_swap(v);
+      return true;
+    };
+    auto rd_u8 = [&](uint32_t addr, uint8_t& out) -> bool {
+      if (!check_prot(addr, 1u)) return false;
+      const uint8_t* p = mem->TranslateVirtual<const uint8_t*>(addr);
+      if (!p) return false;
+      out = *p;
+      return true;
+    };
+    auto rd_f32 = [&](uint32_t addr, float& out) -> bool {
+      uint32_t bits = 0u;
+      if (!rd_u32(addr, bits)) return false;
+      out = std::bit_cast<float>(bits);
+      return true;
+    };
+    ShiftAudioAuthMixDesc mix{};
+    bool ok = false;
+    {
+      std::lock_guard<std::mutex> lock(isolator_mutex_);
+      ok = fm3_audio_c7::ReadFm3AuthMixDesc(guest_isolator_, in.is_rewinding,
+                                            in.countdown_active || in.pre_event, in.is_cockpit,
+                                            rd_u32, rd_u8, rd_f32, mix);
+    }
+    if (ok && mix.valid) {
+      api_.sync_auth_mix(ctx_, &mix);
     }
   }
 
@@ -807,6 +1022,10 @@ class AudioBridgeState {
         const float sp[3]{sx, sy, sz};
         (void)api_.set_world(c, world.c_str(), ribbon.c_str(), sp);
       }
+      if (api_.set_session_recording) {
+        api_.set_session_recording(
+            c, session_recording_enabled_.load(std::memory_order_acquire) ? 1u : 0u);
+      }
       ctx_ = c;
       g_ready.store(true, std::memory_order_release);
       REXLOG_INFO("ForzaTech native audio ready (game=fm3, world={}/{}, car={}, disc2={})", world,
@@ -858,7 +1077,10 @@ class AudioBridgeState {
     if (api_.set_radio_off && int(radio_off) != last_radio_off_) {
       last_radio_off_ = int(radio_off);
       api_.set_radio_off(ctx_, radio_off ? 1u : 0u);
-      if (!radio_off) last_guest_station_ = -2;
+      if (!radio_off) {
+        last_guest_station_ = -2;
+        last_guest_track_key_.clear();
+      }
     }
     if (!radio_off) {
       int32_t off_idx = 7;
@@ -876,6 +1098,9 @@ class AudioBridgeState {
               "audio.forzatech_radio_sync",
               {{"station", std::to_string(guest_st)}, {"off_index", std::to_string(off_idx)}});
         }
+      } else if (api_.radio_select_track) {
+        // FM3 UC v0.0.0.8 guest CMusic active track sync (Audio ABI v9).
+        SyncGuestMusicTrackLocked();
       } else if (api_.radio_press && mount_.input_system && in.pure_driving && !in.is_paused) {
         rex::input::X_INPUT_STATE st{};
         if (mount_.input_system->GetState(0u, &st) == 0u) {
@@ -890,6 +1115,64 @@ class AudioBridgeState {
         }
       }
     }
+  }
+
+  void SyncGuestMusicTrackLocked() {
+    if (!ctx_ || !api_.radio_select_track) return;
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (!mem) return;
+    auto check_prot = [&](uint32_t addr, uint32_t size) -> bool {
+      if (addr < 0x00010000u || addr >= 0xE0000000u || size == 0u || addr + size < addr) {
+        return false;
+      }
+      auto* heap = mem->LookupHeap(addr);
+      if (!heap) return false;
+      uint32_t prot = 0u;
+      if (!heap->QueryProtect(addr, &prot) ||
+          (prot & rex::memory::kMemoryProtectRead) != rex::memory::kMemoryProtectRead) {
+        return false;
+      }
+      const uint32_t end_page = (addr + size - 1u) & ~0xFFFu;
+      if (end_page != (addr & ~0xFFFu)) {
+        auto* end_heap = mem->LookupHeap(end_page);
+        if (!end_heap || !end_heap->QueryProtect(end_page, &prot) ||
+            (prot & rex::memory::kMemoryProtectRead) != rex::memory::kMemoryProtectRead) {
+          return false;
+        }
+      }
+      return true;
+    };
+    auto rd_u32 = [&](uint32_t addr, uint32_t& out) -> bool {
+      if (!check_prot(addr, 4u)) return false;
+      const uint8_t* p = mem->TranslateVirtual<const uint8_t*>(addr);
+      if (!p) return false;
+      uint32_t v = 0u;
+      std::memcpy(&v, p, sizeof(v));
+      out = rex::byte_swap(v);
+      return true;
+    };
+    auto rd_u8 = [&](uint32_t addr, uint8_t& out) -> bool {
+      if (!check_prot(addr, 1u)) return false;
+      const uint8_t* p = mem->TranslateVirtual<const uint8_t*>(addr);
+      if (!p) return false;
+      out = *p;
+      return true;
+    };
+    fm3_audio_c7::Fm3GuestMusicTrack cur{};
+    if (!fm3_audio_c7::ReadFm3GuestMusicTrack(rd_u32, rd_u8, cur)) return;
+    const auto decision =
+        fm3_audio_c7::ResolveFm3MusicTrackSyncDecision(last_guest_track_key_, cur);
+    if (!decision.should_sync) return;
+    last_guest_track_key_ = cur.track_key;
+    const int32_t rc = api_.radio_select_track(ctx_, 0, cur.track_key.c_str(), -1, 0u,
+                                               decision.user_change ? 1u : 0u);
+    diagnostics::RecordEvent("audio.forzatech_music_track_sync",
+                             {{"layer", std::to_string(cur.layer)},
+                              {"is_intro", cur.is_intro ? "1" : "0"},
+                              {"track_key", cur.track_key},
+                              {"user_change", decision.user_change ? "1" : "0"},
+                              {"rc", std::to_string(rc)}});
   }
 
   void JoinThreads() {
@@ -923,10 +1206,14 @@ class AudioBridgeState {
   uint32_t stable_frames_ = 0u;
   uint16_t prev_buttons_ = 0u;
   int32_t last_guest_station_ = -2;
+  std::string last_guest_track_key_;
   bool mix_synced_ = false;
   int32_t last_mix_[6]{};
   int last_radio_off_ = -1;
   std::vector<ShiftAudioOtherCar> other_scratch_;
+  std::ofstream telemetry_ofs_;
+  std::string telemetry_path_;
+  uint64_t telemetry_frame_ = 0u;
 };
 
 AudioBridgeState& State() {
@@ -1080,5 +1367,36 @@ void PressRadioFromUi(int dir) {
 
 bool IsReady() { return g_ready.load(std::memory_order_acquire); }
 bool IsActive() { return g_active.load(std::memory_order_acquire); }
+
+void SetSessionRecordingEnabled(bool enabled) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
+  State().SetSessionRecordingEnabled(enabled);
+#else
+  (void)enabled;
+#endif
+}
+
+uint32_t CopyRecentNativePcm(std::vector<float>& out_interleaved_lr, uint32_t max_frames,
+                             uint32_t* out_sample_rate) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
+  return State().CopyRecentNativePcm(out_interleaved_lr, max_frames, out_sample_rate);
+#else
+  out_interleaved_lr.clear();
+  (void)max_frames;
+  if (out_sample_rate) *out_sample_rate = 48000u;
+  return 0u;
+#endif
+}
+
+uint32_t DrainSessionMissingEvents(std::vector<AudioSessionMissingEvent>& out_events,
+                                   uint32_t max_events) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_AUDIO) && COBALT_SHIFT_HAS_FORZATECH_AUDIO
+  return State().DrainSessionMissingEvents(out_events, max_events);
+#else
+  out_events.clear();
+  (void)max_events;
+  return 0u;
+#endif
+}
 
 }  // namespace cobalt::native_audio::forzatech_audio_bridge

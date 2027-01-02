@@ -19,6 +19,7 @@
 #endif
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 #include "native_renderer/forzatech_bridge/readable_page_cache.h"
+#include "native_renderer/forzatech_bridge/ui4_stream_latch.h"
 
 #include <algorithm>
 #include <array>
@@ -60,9 +61,11 @@ bool xeXamIsUIActive();
 
 #if defined(COBALT_SHIFT_HAS_FORZATECH_RENDER) && COBALT_SHIFT_HAS_FORZATECH_RENDER
 #include <shift/forzatech_render_api.h>
-static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u,
-              "cobalt-shift native render bridge requires ForzaTech Render ABI v26+");
+#include <shift/forzatech_session_api.h>
+static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 28u,
+              "cobalt-shift native render bridge requires ForzaTech Render ABI v28+");
 #include <vulkan/vulkan.h>
+#include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -786,12 +789,15 @@ struct RenderApi {
   decltype(&shift_render_trigger_world_vfx) trigger_world_vfx = nullptr;
   decltype(&shift_render_record_frame) record_frame = nullptr;
   decltype(&shift_render_record_hud_overlay) record_hud_overlay = nullptr;
+  decltype(&shift_render_submit_ui4_stream) submit_ui4_stream = nullptr;
   decltype(&shift_render_set_quality) set_quality = nullptr;
   decltype(&shift_render_set_graphics) set_graphics = nullptr;
   decltype(&shift_render_trim_caches) trim_caches = nullptr;
   decltype(&shift_render_get_debug_stats) get_debug_stats = nullptr;
   decltype(&shift_render_dump_frame_manifest) dump_frame_manifest = nullptr;
   decltype(&shift_render_get_parity_summary) get_parity_summary = nullptr;
+  decltype(&shift_render_set_session_recording) set_session_recording = nullptr;
+  decltype(&shift_render_drain_missing_events) drain_missing_events = nullptr;
   decltype(&shift_fmv_open_file) fmv_open_file = nullptr;
   decltype(&shift_fmv_open_vfs) fmv_open_vfs = nullptr;
   decltype(&shift_fmv_close) fmv_close = nullptr;
@@ -889,6 +895,8 @@ struct RenderApi {
     record_frame = reinterpret_cast<decltype(record_frame)>(sym("shift_render_record_frame"));
     record_hud_overlay =
         reinterpret_cast<decltype(record_hud_overlay)>(sym("shift_render_record_hud_overlay"));
+    submit_ui4_stream =
+        reinterpret_cast<decltype(submit_ui4_stream)>(sym("shift_render_submit_ui4_stream"));
     set_quality = reinterpret_cast<decltype(set_quality)>(sym("shift_render_set_quality"));
     set_graphics = reinterpret_cast<decltype(set_graphics)>(sym("shift_render_set_graphics"));
     trim_caches = reinterpret_cast<decltype(trim_caches)>(sym("shift_render_trim_caches"));
@@ -898,6 +906,10 @@ struct RenderApi {
         reinterpret_cast<decltype(dump_frame_manifest)>(sym("shift_render_dump_frame_manifest"));
     get_parity_summary =
         reinterpret_cast<decltype(get_parity_summary)>(sym("shift_render_get_parity_summary"));
+    set_session_recording = reinterpret_cast<decltype(set_session_recording)>(
+        sym("shift_render_set_session_recording"));
+    drain_missing_events = reinterpret_cast<decltype(drain_missing_events)>(
+        sym("shift_render_drain_missing_events"));
     fmv_open_file = reinterpret_cast<decltype(fmv_open_file)>(sym("shift_fmv_open_file"));
     fmv_open_vfs = reinterpret_cast<decltype(fmv_open_vfs)>(sym("shift_fmv_open_vfs"));
     fmv_close = reinterpret_cast<decltype(fmv_close)>(sym("shift_fmv_close"));
@@ -1057,6 +1069,8 @@ struct RecordPayload {
   bool draw_native_hud = false;
   bool separate_hud_overlay = false;
   bool hud_only_diff = false;
+  uint64_t ui4_frame_seq = 0u;
+  bool ui4_lockstep_exact = false;
   float jitter_x = 0.0f;
   float jitter_y = 0.0f;
 };
@@ -1096,6 +1110,30 @@ class BridgeState {
 
   void ObserveVdSwap(uint64_t seq) {
     g_vdswap_seq.store(seq, std::memory_order_release);
+    auto& ui4_bridge = cobalt::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+    if (ui4_bridge.IsCaptureEnabled()) {
+      const uint32_t fi = static_cast<uint32_t>(seq);
+      const auto stream = ui4_bridge.recorder().BuildCommandStream(/*projection_mode=*/0u);
+      // Always publish (including empty frames) keyed by exact VdSwap frame_index so lockstep
+      // compare=4/5 selects dt == 0 streams and clears cleanly on UI-off transitions.
+      ui4_stream_latch_.Publish(stream);
+      ui4_bridge.FlushFrameDump(fi, /*projection_mode=*/0u);
+      ui4_bridge.recorder().ResetFrame(fi + 1u, 1280u, 720u);
+      if ((seq % 300u) == 0u) {
+        const auto ls = ui4_stream_latch_.Stats();
+        const auto rd = ui4_bridge.recorder().diagnostics();
+        REXLOG_INFO("[ui4-elide] frame={} ready={} elide={} elided={} submitted={} "
+                    "clear_depth={} z_draws={} "
+                    "latch(pub={},exact={},older={},future_rej={},miss={},latest={})",
+                    seq, ui4_bridge.IsNativeExecutorReady() ? 1 : 0,
+                    ui4_bridge.IsNativeElideEnabled() ? 1 : 0,
+                    ui4_bridge.xenos_ui4_draws_elided(),
+                    ui4_bridge.xenos_ui4_draws_submitted(),
+                    rd.clear_depth_cmds, rd.z_enable_draws,
+                    ls.published, ls.exact_hits, ls.older_fallbacks,
+                    ls.future_rejected, ls.misses, ls.latest_fallbacks);
+      }
+    }
     const bool want_native = (REXCVAR_GET(cobalt_native_renderer) == "native");
     const uint32_t cap_st = dual_cap_state_.load(std::memory_order_acquire);
     const bool parity_force = ShouldForceLockstepForParity(seq);
@@ -1143,8 +1181,10 @@ class BridgeState {
     } else {
       frames_since_track_load_ = 0u;
     }
+    // Verified FM3 sub_821E9B50 (camera.race_handoff): cam_mode == 2 is Cockpit view
+    // (0=ChaseNear, 1=ChaseFar, 2=Cockpit, 3=Hood, 4=Bumper).
     const bool need_readback = fm3_c8_promotion::ShouldEnableFm3ReadbackExemptions(
-        full_stage4, snap.camera_mode == 0u, frames_since_track_load_);
+        full_stage4, snap.camera_mode == 2u, frames_since_track_load_);
     SyncDynamicReadbackExemptions(need_readback);
   }
 
@@ -1298,6 +1338,111 @@ class BridgeState {
 
   bool IsDualCaptureActive() const {
     return dual_cap_state_.load(std::memory_order_acquire) != 0u;
+  }
+
+  void SetSessionRecordingEnabled(bool enabled) {
+    session_recording_enabled_.store(enabled, std::memory_order_release);
+    std::lock_guard<std::mutex> cl(ctx_mutex_);
+    if (ctx_ && api_.set_session_recording) {
+      api_.set_session_recording(ctx_, enabled ? 1u : 0u);
+    }
+  }
+
+  uint32_t DrainSessionMissingEvents(std::vector<SessionMissingEvent>& out, uint32_t max_events) {
+    out.clear();
+    if (max_events == 0u) return 0u;
+    std::lock_guard<std::mutex> cl(ctx_mutex_);
+    if (!ctx_ || !api_.drain_missing_events) return 0u;
+    std::vector<ShiftMissingEvent> tmp(max_events);
+    const uint32_t n = api_.drain_missing_events(ctx_, tmp.data(), max_events);
+    out.reserve(n);
+    for (uint32_t i = 0u; i < n; ++i) {
+      SessionMissingEvent ev{};
+      ev.category = tmp[i].category;
+      ev.count = tmp[i].count;
+      ev.first_frame = tmp[i].first_frame;
+      ev.last_frame = tmp[i].last_frame;
+      ev.car_id = tmp[i].car_id;
+      std::memcpy(ev.world_pos, tmp[i].world_pos, sizeof(ev.world_pos));
+      std::memcpy(ev.key, tmp[i].key, sizeof(ev.key));
+      std::memcpy(ev.detail, tmp[i].detail, sizeof(ev.detail));
+      ev.key[sizeof(ev.key) - 1u] = '\0';
+      ev.detail[sizeof(ev.detail) - 1u] = '\0';
+      out.push_back(ev);
+    }
+    return n;
+  }
+
+  bool DumpCurrentFrameManifest(const std::filesystem::path& out_dir, bool include_depth,
+                                std::string* err_out) {
+    std::lock_guard<std::mutex> cl(ctx_mutex_);
+    if (!ctx_ || !api_.dump_frame_manifest) {
+      if (err_out) *err_out = "shift_render_dump_frame_manifest unavailable";
+      return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir, ec);
+    const uint32_t flags =
+        SHIFT_PARITY_DUMP_MANIFEST | (include_depth ? SHIFT_PARITY_DUMP_DEPTH : 0u);
+    char err[256]{};
+    const int32_t rc = api_.dump_frame_manifest(ctx_, out_dir.string().c_str(), flags, err,
+                                                sizeof(err));
+    if (rc != 0 && err_out) *err_out = err;
+    return rc == 0;
+  }
+
+  void GetBookmarkContextSnapshot(BookmarkContextSnapshot& out) {
+    out = {};
+    NativeRenderUiSnapshot ui{};
+    GetUiSnapshot(ui);
+    out.upload_queue = ui.upload_queue;
+    out.car_procedural_fallbacks = ui.car_procedural_fallbacks;
+    out.tod_hours = ui.tod_hours;
+    out.gpu_frame_ms = ui.gpu_frame_ms;
+    out.vram_mb = static_cast<float>(double(ui.vram_used_bytes) / (1024.0 * 1024.0));
+    std::memcpy(out.world_pos, ui.world_pos, sizeof(out.world_pos));
+    out.gameplay_3d = ui.native_active;
+    const std::string want_r = REXCVAR_GET(cobalt_native_renderer);
+    std::snprintf(out.renderer, sizeof(out.renderer), "%s",
+                  ui.native_active ? "native" : (want_r == "xenos" ? "xenos" : "xenos"));
+    if (ui.native_active == false && want_r == "native" &&
+        REXCVAR_GET(cobalt_native_renderer_bypass_stage) >= 4u &&
+        ui.renderer_ready && !g_map_view_active.load(std::memory_order_acquire) &&
+        !g_pause_menu_open.load(std::memory_order_acquire) &&
+        !g_native_fmv_active.load(std::memory_order_acquire)) {
+      std::lock_guard<std::mutex> rl(ring_mutex_);
+      const uint64_t latest = latest_ring_seq_.load(std::memory_order_acquire);
+      if (latest > 0u && ring_[size_t(latest % kRingSize)].valid_3d &&
+          !ring_[size_t(latest % kRingSize)].is_paused) {
+        out.unexpected_xenos_fallback = true;
+        std::snprintf(out.fallback_reason, sizeof(out.fallback_reason),
+                      "stage4_3d_dropped_to_xenos");
+      }
+    }
+    {
+      std::lock_guard<std::mutex> rl(ring_mutex_);
+      const uint64_t latest = latest_ring_seq_.load(std::memory_order_acquire);
+      if (latest > 0u) {
+        const auto& s = ring_[size_t(latest % kRingSize)];
+        out.frame_seq = s.seq;
+        out.camera_mode = s.camera_mode;
+        out.gameplay_3d = out.gameplay_3d || s.valid_3d;
+        if (s.car_count > 0u) {
+          out.car_id = s.cars[0].car_id;
+          std::snprintf(out.car_media, sizeof(out.car_media), "%s", s.cars[0].media_name);
+        }
+        std::snprintf(out.world_name, sizeof(out.world_name), "%s", s.world_spec.c_str());
+      }
+    }
+    if (out.world_name[0] == '\0') {
+      std::lock_guard lock(g_obs_mutex);
+      std::snprintf(out.world_name, sizeof(out.world_name), "%s/%s", g_observed_track.c_str(),
+                    g_observed_ribbon.c_str());
+    }
+    if (out.car_media[0] == '\0') {
+      std::lock_guard lock(g_obs_mutex);
+      std::snprintf(out.car_media, sizeof(out.car_media), "%s", g_observed_player_car.c_str());
+    }
   }
 
   void PrewarmPlayerCar(int32_t car_id, const char* media_name, uint64_t stable_id) {
@@ -1459,6 +1604,11 @@ class BridgeState {
                                 : (cam_aspect > 0.25f ? cam_aspect : (16.0f / 9.0f));
     const bool neg_z = REXCVAR_GET(cobalt_native_negate_world_z);
     out.fov_y = (std::isfinite(fov_rad) && fov_rad > 0.05f && fov_rad < 3.05f) ? fov_rad : 1.0472f;
+    // Retail FM3 carattribs.xml uses CockpitNearPlane=0.10m for Cockpit camera (cam_mode==2);
+    // never let the track camera's 0.30m near plane clip the cockpit roof/A-pillar headliner.
+    if (out.camera_mode == 2u && near_p > 0.10f) {
+      near_p = 0.10f;
+    }
     out.near_plane = std::clamp(near_p, 0.05f, 5.0f);
     out.far_plane = std::clamp(far_p, 500.0f, 50000.0f);
     BuildVulkanVpFromGuestView(v_guest, out.fov_y, eff_aspect, out.near_plane, out.far_plane,
@@ -1562,7 +1712,8 @@ class BridgeState {
         cs.stable_id = car_addr;
         cs.car_id = car_id_info.car_id;
         cs.is_player = is_player ? 1u : 0u;
-        cs.is_cockpit_view = (is_player && out.camera_mode == 0u) ? 1u : 0u;
+        // Verified FM3 sub_821E9B50: *(u32*)(director+8) == 2 is Cockpit camera.
+        cs.is_cockpit_view = (is_player && out.camera_mode == 2u) ? 1u : 0u;
         cs.fade_alpha = 1.0f;
         cs.paint_rgb[0] = 0.80f;
         cs.paint_rgb[1] = 0.10f;
@@ -1691,9 +1842,35 @@ class BridgeState {
         cs.rpm_norm = std::clamp(real_rpm / std::max(red_rpm, 1000.0f), 0.0f, 1.05f);
         cs.gear = (gear_raw == 0u) ? int8_t(-1) : int8_t(std::min<uint32_t>(gear_raw, 8u));
         cs.handbrake = (std::isfinite(handbrake_in) && handbrake_in > 0.25f) ? 1u : 0u;
-        cs.steer_wheel_rad = std::isfinite(steer_in) ? steer_in * 1.57f : 0.0f;
+        // Authoritative damped steering wheel angle: CCar+14496 (sub_822091F8 -> sub_821F93D8 ->
+        // vt[29] pres+4640), never raw SCarControls.steer (dyn+3416) when guest angle is valid.
+        fm3_car_c4::Fm3RaceSteerWheelSource sw_src = fm3_car_c4::Fm3RaceSteerWheelSource::kZero;
+        cs.steer_wheel_rad = fm3_car_c4::ReadFm3RaceSteerWheelRad(
+            car_addr, real_pres, steer_in, rd_f32, &sw_src);
         cs.has_lamp_vectors = 1u;
-        cs.dynamic_lights_amount[0] = (std::isfinite(brake_in) && brake_in > 0.08f) ? 1.0f : 0.0f;
+        // Verified FM3 sub_8280D400 (CCarModel::UploadConstants) & sub_8258D6F0/sub_8258D708:
+        //   carModel + 16100 = brakeAmount (PS c198.x; drives taillightL/R & winga 3rd brake)
+        //   carModel + 16104 = reverseAmount (PS c198.y)
+        // Fallback only before carModel loads: CCar + 14430 (sub_822091F8 authoritative brake flag).
+        float guest_brake_amt = -1.0f;
+        float guest_reverse_amt = -1.0f;
+        if (car_model && GuestReadable(mem, car_model + 16100u, 8u)) {
+          const float b = ReadBeF32(mem, car_model + 16100u);
+          const float r = ReadBeF32(mem, car_model + 16104u);
+          if (std::isfinite(b) && b >= 0.0f && b <= 2.0f) guest_brake_amt = std::clamp(b, 0.0f, 1.0f);
+          if (std::isfinite(r) && r >= 0.0f && r <= 2.0f) guest_reverse_amt = std::clamp(r, 0.0f, 1.0f);
+        }
+        if (guest_brake_amt < 0.0f) {
+          const uint8_t brake_flag = GuestReadable(mem, car_addr + 14430u, 1u)
+                                         ? ReadU8(mem, car_addr + 14430u)
+                                         : 0u;
+          guest_brake_amt = (brake_flag != 0u) ? 1.0f : 0.0f;
+        }
+        if (guest_reverse_amt < 0.0f) {
+          guest_reverse_amt = (cs.gear < 0) ? 1.0f : 0.0f;
+        }
+        cs.dynamic_lights_amount[0] = guest_brake_amt;
+        cs.dynamic_lights_amount[1] = guest_reverse_amt;
 
         // 4 wheels at dyn + 3440 + w*1040 (FL=0, FR=1, RL=2, RR=3 -> Shift order FL,FR,RR,RL).
         // Verified offsets: wa+8 spin_rad, wa+12 omega_rads, wa+44 steer_rad,
@@ -1728,12 +1905,19 @@ class BridgeState {
         ++out.car_count;
 
         if (is_player) {
-          const double edx = out.eye_d[0] - cs.position[0];
-          const double edy = out.eye_d[1] - cs.position[1];
-          const double edz = out.eye_d[2] - cs.position[2];
-          const double eye_car_d2 = edx * edx + edy * edy + edz * edz;
-          if (eye_car_d2 < 1.85 * 1.85) {
-            cs.is_cockpit_view = 1u;
+          // Verified FM3 sub_821E9B50: Cockpit camera is strictly cam_mode == 2u
+          // (retired guessed <1.85m sphere which falsely triggered cockpit on Hood cam_mode==3!).
+          if (cs.is_cockpit_view != 0u) {
+            static std::atomic<bool> logged_cockpit_steer{false};
+            if (!logged_cockpit_steer.exchange(true, std::memory_order_relaxed)) {
+              float dbg_car_sw = 0.0f, dbg_pres_sw = 0.0f;
+              (void)rd_f32(car_addr + fm3_car_c4::kCarSteerWheelRad, dbg_car_sw);
+              if (real_pres) (void)rd_f32(real_pres + fm3_car_c4::kCarPresSteerWheelRad, dbg_pres_sw);
+              REXLOG_INFO("ForzaTech FM3 cockpit steer car='{}' sw={:.3f} src={} ccar14496={:.3f} pres4640={:.3f} steer_in={:.3f} w=({:.3f},{:.3f}) gear={} spd={:.1f}",
+                          cs.media_name, cs.steer_wheel_rad, static_cast<int>(sw_src), dbg_car_sw,
+                          dbg_pres_sw, steer_in, cs.wheels[0].steer_rad, cs.wheels[1].steer_rad,
+                          static_cast<int>(cs.gear), cs.speed_mps);
+            }
             // Verified FM3 rearview mirror frustum (sub_827FC5E0 / sub_827FC7B8 / sub_827FBD50):
             // 384x128, fovY=15 deg, aspect=4.5, near=0.2, far=5000, eye=pos+(0,1,0)-0.75*fwd, no flip.
             if (fm3_car_c4::ComputeFm3RearviewMirrorCamera(cs.position, rx, ry, rz, out.mirror_eye,
@@ -1848,7 +2032,14 @@ class BridgeState {
             audio_in.vo_ducking = vo_st.vo_ducking;
           }
           audio_in.is_cockpit = cs.is_cockpit_view != 0u;
-          audio_in.camera_view = cs.is_cockpit_view ? 1u : 0u;
+          audio_in.countdown_active =
+              (out.hud.countdown_digit >= 1u && out.hud.countdown_digit <= 3u);
+          // Map verified FM3 cam_mode (0/1=Chase, 2=Cockpit, 3=Hood, 4=Bumper) -> ShiftAudioVehicleFrame:
+          audio_in.camera_view = (out.camera_mode == 2u)
+                                     ? 1u
+                                     : ((out.camera_mode == 3u)
+                                            ? 2u
+                                            : ((out.camera_mode == 4u) ? 3u : 0u));
           audio_in.world_name = obs_track;
           audio_in.ribbon_name = obs_ribbon;
           audio_in.car_media = cs.media_name[0] ? cs.media_name : obs_car;
@@ -1898,6 +2089,8 @@ class BridgeState {
               audio_in.clutch_pos = dt_st.clutch_pos;
               audio_in.engine_damage = dt_st.engine_damage;
               audio_in.drivetrain_damage = dt_st.drivetrain_damage;
+              audio_in.engine_torque = dt_st.engine_torque;
+              audio_in.has_engine_torque = true;
             }
             if (cobalt::native_audio::fm3_audio_c7::ReadFm3WheelAudioState(
                     dyn, rd_u8, rd_f32, player_audio_wheels)) {
@@ -1989,21 +2182,32 @@ class BridgeState {
         }
       }
       if (showroom_pres_addr) {
+        auto rd_u32 = [&](uint32_t addr, uint32_t& val) -> bool {
+          if (!GuestReadable(mem, addr, 4u)) return false;
+          val = ReadBeU32(mem, addr);
+          return true;
+        };
+        auto rd_u8 = [&](uint32_t addr, uint8_t& val) -> bool {
+          if (!GuestReadable(mem, addr, 1u)) return false;
+          val = ReadU8(mem, addr);
+          return true;
+        };
+        auto rd_f32 = [&](uint32_t addr, float& val) -> bool {
+          if (!GuestReadable(mem, addr, 4u)) return false;
+          val = ReadBeF32(mem, addr);
+          return true;
+        };
         const uint32_t sr_model =
             ReadGuestPtr(mem, showroom_pres_addr + fm3_car_c4::kCarPresCarModelPtr, 34000u);
         if (sr_model) {
-          auto rd_u32 = [&](uint32_t addr, uint32_t& val) -> bool {
-            if (!GuestReadable(mem, addr, 4u)) return false;
-            val = ReadBeU32(mem, addr);
-            return true;
-          };
-          auto rd_u8 = [&](uint32_t addr, uint8_t& val) -> bool {
-            if (!GuestReadable(mem, addr, 1u)) return false;
-            val = ReadU8(mem, addr);
-            return true;
-          };
           (void)fm3_car_c4::ReadFm3CarLiveryDescriptor(sr_model, cs.stable_id, rd_u32, rd_u8,
                                                        out.liveries[0]);
+        }
+        fm3_car_c4::Fm3ShowroomSteerAngles sr_steer{};
+        if (fm3_car_c4::ReadFm3PresentationSteerAngles(showroom_pres_addr, rd_f32, sr_steer)) {
+          if (sr_steer.has_front_steer[0]) cs.wheels[0].steer_rad = sr_steer.front_steer_rad[0];
+          if (sr_steer.has_front_steer[1]) cs.wheels[1].steer_rad = sr_steer.front_steer_rad[1];
+          if (sr_steer.has_steer_wheel) cs.steer_wheel_rad = sr_steer.steer_wheel_rad;
         }
       }
       for (int sw = 0; sw < 4; ++sw) {
@@ -2015,10 +2219,11 @@ class BridgeState {
       static std::atomic<bool> logged_showroom_eye{false};
       if (got_showroom_xform && !logged_showroom_eye.exchange(true, std::memory_order_relaxed)) {
         const float* m = g_obs_showroom_car.mat;
-        REXLOG_INFO("ForzaTech FM3 UITrack showroom car='{}' pos=({:.2f},{:.2f},{:.2f}) rx=({:.3f},{:.3f},{:.3f}) ry=({:.3f},{:.3f},{:.3f}) rz=({:.3f},{:.3f},{:.3f}) eye=({:.2f},{:.2f},{:.2f}) fov={:.3f}",
+        REXLOG_INFO("ForzaTech FM3 UITrack showroom car='{}' pos=({:.2f},{:.2f},{:.2f}) rx=({:.3f},{:.3f},{:.3f}) ry=({:.3f},{:.3f},{:.3f}) rz=({:.3f},{:.3f},{:.3f}) eye=({:.2f},{:.2f},{:.2f}) fov={:.3f} steer=({:.3f},{:.3f}) sw={:.3f}",
                     cs.media_name, cs.position[0], cs.position[1], cs.position[2],
                     m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10],
-                    out.eye_d[0], out.eye_d[1], out.eye_d[2], out.fov_y);
+                    out.eye_d[0], out.eye_d[1], out.eye_d[2], out.fov_y,
+                    cs.wheels[0].steer_rad, cs.wheels[1].steer_rad, cs.steer_wheel_rad);
       }
     }
 
@@ -2420,6 +2625,11 @@ class BridgeState {
       if (api_.reset_auto_exposure) {
         api_.reset_auto_exposure(created);
       }
+      if (api_.set_session_recording) {
+        api_.set_session_recording(created,
+                                   session_recording_enabled_.load(std::memory_order_acquire) ? 1u
+                                                                                              : 0u);
+      }
       {
         std::lock_guard<std::mutex> cl(ctx_mutex_);
         ctx_ = created;
@@ -2432,6 +2642,13 @@ class BridgeState {
   }
 
   void OnDeviceShutdown() {
+    auto& ui4_bridge = cobalt::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+    if (ui4_bridge.IsCaptureEnabled()) {
+      REXLOG_INFO("[ui4-elide] shutdown elided={} submitted={}",
+                  ui4_bridge.xenos_ui4_draws_elided(),
+                  ui4_bridge.xenos_ui4_draws_submitted());
+    }
+    ui4_bridge.SetNativeExecutorReady(false);
     have_device_.store(false, std::memory_order_release);
     g_renderer_ready.store(false, std::memory_order_release);
     dual_cap_state_.store(0u, std::memory_order_release);
@@ -2981,6 +3198,19 @@ class BridgeState {
     td.width = p.target.width;
     td.height = p.target.height;
 
+    if (cobalt::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance().IsCaptureEnabled() &&
+        api_.submit_ui4_stream) {
+      ShiftUi4FixedFuncCommandStream ui4_stream{};
+      std::vector<uint8_t> ui4_bytes;
+      if (ui4_stream_latch_.SelectForFrame(p.ui4_frame_seq, p.ui4_lockstep_exact, ui4_stream,
+                                           ui4_bytes)) {
+        char ui4_err[256]{};
+        if (api_.submit_ui4_stream(ctx_, &ui4_stream, ui4_err, sizeof(ui4_err)) != 0) {
+          REXLOG_WARN("ForzaTech FM3 submit_ui4_stream failed: {}", ui4_err);
+        }
+      }
+    }
+
     ShiftRenderFrameOutput info{};
     char err[256]{};
     if (api_.record_frame(ctx_, &fd, &td, &info, err, sizeof(err)) != 0) {
@@ -3100,7 +3330,11 @@ class BridgeState {
         }
       }
     }
-    if (!found || !snap.valid_3d) return false;
+    if (!found || !snap.valid_3d) {
+      cobalt::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(
+          false);
+      return false;
+    }
 
     uint32_t display_w = req.width;
     uint32_t display_h = req.height;
@@ -3153,11 +3387,24 @@ class BridgeState {
       std::lock_guard<std::mutex> sl(stage4_mutex_);
       holding_stage4_exit = stage4_policy_.ConsumeExitHoldForSwap(req.has_hud);
     }
+    bool ui4_stream_active = false;
+    {
+      auto& ui4_bridge = cobalt::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+      ui4_bridge.SetNativeExecutorReady(api_.submit_ui4_stream != nullptr);
+      if (ui4_bridge.IsCaptureEnabled() && api_.submit_ui4_stream != nullptr) {
+        ui4_stream_active = ui4_stream_latch_.HasAnyNonEmpty();
+      }
+    }
     payload.hud_only_diff = (compare_mode == 4u || compare_mode == 5u);
-    payload.draw_native_hud = ShouldDrawNativeHud(
-        compare_mode, cap_st != 0u, REXCVAR_GET(cobalt_native_renderer_bypass_stage),
-        g_full_bypass_active.load(std::memory_order_acquire), holding_stage4_exit,
-        snap.pure_driving_stage4, req.has_hud, snap.hud.enabled != 0u);
+    payload.ui4_frame_seq = req.frame_sequence;
+    payload.ui4_lockstep_exact = (compare_mode != 0u || cap_st != 0u);
+    payload.draw_native_hud =
+        !ui4_stream_active &&
+        ShouldDrawNativeHud(compare_mode, cap_st != 0u,
+                            REXCVAR_GET(cobalt_native_renderer_bypass_stage),
+                            g_full_bypass_active.load(std::memory_order_acquire),
+                            holding_stage4_exit, snap.pure_driving_stage4, req.has_hud,
+                            snap.hud.enabled != 0u);
     payload.separate_hud_overlay = false;
     if (compare_mode == 0u && !host_ui_open && payload.draw_native_hud &&
         api_.record_hud_overlay && req.want_motion_vectors) {
@@ -3314,7 +3561,10 @@ class BridgeState {
           gin.skid_quad_count = static_cast<uint32_t>(snap_copy.skid_quads.size());
           gin.skid_layout_hash = snap_copy.skid_layout_hash;
           gin.particle_emitter_count = static_cast<uint32_t>(snap_copy.particle_emitters.size());
+          gin.particle_emitters =
+              snap_copy.particle_emitters.empty() ? nullptr : snap_copy.particle_emitters.data();
           gin.particle_count = static_cast<uint32_t>(snap_copy.particles.size());
+          gin.particles = snap_copy.particles.empty() ? nullptr : snap_copy.particles.data();
           gin.particle_layout_hash = snap_copy.particle_layout_hash;
           gin.driving_line_vertex_count =
               static_cast<uint32_t>(snap_copy.driving_line_vertices.size());
@@ -3329,6 +3579,9 @@ class BridgeState {
                       sizeof(gin.pvs_active_zones));
           gin.hud = snap_copy.hud;
           gin.circuit_hud_ext = snap_copy.circuit_hud_ext;
+          gin.hud_blip_count = std::min<uint32_t>(
+              snap_copy.hud.blip_count, static_cast<uint32_t>(std::size(snap_copy.hud_blips)));
+          gin.hud_blips = snap_copy.hud_blips;
           gin.world_spec = snap_copy.world_spec;
           if (want_bundle) {
             bool native_ok = false;
@@ -3372,6 +3625,7 @@ class BridgeState {
   rex::system::NativeVulkanDeviceInfo vk_info_{};
   std::atomic<bool> have_device_{false};
   std::atomic<bool> shutting_down_{false};
+  std::atomic<bool> session_recording_enabled_{false};
 
   RenderApi api_{};
   std::atomic<bool> init_started_{false};
@@ -3526,6 +3780,9 @@ class BridgeState {
   uint64_t last_gauge_hash_ = 0u;
   std::vector<uint8_t> livery_scratch_;
   std::vector<uint8_t> gauge_scratch_;
+
+  cobalt::native_renderer::forzatech_bridge::Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream>
+      ui4_stream_latch_;
 
   PFN_vkCreateImage vk_create_image_ = nullptr;
   PFN_vkDestroyImage vk_destroy_image_ = nullptr;
@@ -3699,7 +3956,8 @@ void ObserveCameraHandoff(uint32_t director_addr, const uint8_t* base) {
   std::memcpy(g_obs_cam.view_mat, v, sizeof(v));
   if (std::isfinite(fov_rad) && fov_rad > 0.05f && fov_rad < 3.05f) g_obs_cam.fov_rad = fov_rad;
   g_obs_cam.camera_mode = cam_mode;
-  g_obs_cam.near_plane = (cam_mode == 0u) ? 0.08f : 0.25f;
+  // Verified FM3 sub_821E9B50: cam_mode==2 is Cockpit (carattribs.xml CockpitNearPlane=0.10m).
+  g_obs_cam.near_plane = (cam_mode == 2u) ? 0.10f : 0.25f;
   g_obs_cam.far_plane = 20000.0f;
   g_obs_cam.frame_stamp = g_vdswap_seq.load(std::memory_order_acquire);
   g_obs_cam.from_race_director = true;
@@ -3722,7 +3980,10 @@ void ObservePresentationCamera(uint32_t pres_cam_addr, const uint8_t* base) {
   std::lock_guard lock(g_obs_cam.mtx);
   // Let race director win during the same frame; otherwise capture showroom/menu/replay camera!
   if (g_obs_cam.from_race_director && g_obs_cam.frame_stamp == seq) {
-    if (std::isfinite(near_p) && near_p > 0.01f && near_p < 5.0f) g_obs_cam.near_plane = near_p;
+    if (std::isfinite(near_p) && near_p > 0.01f && near_p < 5.0f) {
+      g_obs_cam.near_plane =
+          (g_obs_cam.camera_mode == 2u) ? std::min(near_p, 0.10f) : near_p;
+    }
     if (std::isfinite(far_p) && far_p > 100.0f && far_p < 100000.0f) g_obs_cam.far_plane = far_p;
     g_obs_cam.aspect = aspect;
     return;
@@ -4173,6 +4434,45 @@ void GetNativeRenderUiSnapshot(NativeRenderUiSnapshot& out) {
 }
 
 void NotifyDebugOverlayVisible(bool /*visible*/) {}
+
+void SetSessionRecordingEnabled(bool enabled) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_RENDER) && COBALT_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.SetSessionRecordingEnabled(enabled);
+#else
+  (void)enabled;
+#endif
+}
+
+uint32_t DrainSessionMissingEvents(std::vector<SessionMissingEvent>& out_events,
+                                   uint32_t max_events) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_RENDER) && COBALT_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.DrainSessionMissingEvents(out_events, max_events);
+#else
+  out_events.clear();
+  (void)max_events;
+  return 0u;
+#endif
+}
+
+bool DumpCurrentFrameManifest(const std::filesystem::path& out_dir, bool include_depth,
+                              std::string* err_out) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_RENDER) && COBALT_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.DumpCurrentFrameManifest(out_dir, include_depth, err_out);
+#else
+  (void)out_dir;
+  (void)include_depth;
+  if (err_out) *err_out = "native_renderer_disabled";
+  return false;
+#endif
+}
+
+void GetBookmarkContextSnapshot(BookmarkContextSnapshot& out) {
+#if defined(COBALT_SHIFT_HAS_FORZATECH_RENDER) && COBALT_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.GetBookmarkContextSnapshot(out);
+#else
+  out = {};
+#endif
+}
 
 }  // namespace cobalt::native_renderer::forzatech_bridge
 

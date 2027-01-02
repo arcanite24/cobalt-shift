@@ -68,6 +68,14 @@ int32_t GetGuestRadioStation(int32_t* out_off_index = nullptr);
 void SetGuestVoPassthroughActive(bool active);
 bool IsGuestVoPassthroughActive();
 bool IsGuestVoSpeechEnergyActive();
+void SetAudioDumpWavArmed(bool armed);
+bool IsAudioDumpWavArmed();
+void SetAudioDumpExpectedFrames(uint64_t expected_frames);
+bool IsFmodOutputLastNative();
+void SetXenosAudioTapEnabled(bool enabled);
+bool IsXenosAudioTapEnabled();
+uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
+                            uint32_t* out_sample_rate = nullptr);
 void FlushAudioDumpWav();
 
 }  // namespace cobalt::guest_native

@@ -173,6 +173,13 @@ bool IsParityTraceEnabled() {
   return !REXCVAR_GET(cobalt_parity_trace_path).empty();
 }
 
+bool HasPendingParityBundle() {
+  if (!IsParityBundleConfigured()) return false;
+  auto& st = ParityState();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  return st.stage != ParityBundleState::Stage::kIdle || !st.pending_labels.empty();
+}
+
 void RequestNamedParityBundle(std::string name) {
   if (!IsParityBundleConfigured()) return;
   auto& st = ParityState();
@@ -455,7 +462,39 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       js += "}";
     }
   }
-  js += "\n    ],\n    \"hidden_world_oids_sample\": [";
+  js += "\n    ],\n    \"particle_emitters\": [";
+  if (in.particle_emitters && in.particle_emitter_count > 0u) {
+    const uint32_t elim = std::min<uint32_t>(in.particle_emitter_count, 64u);
+    for (uint32_t i = 0u; i < elim; ++i) {
+      if (i) js += ",";
+      const auto& em = in.particle_emitters[i];
+      double em_pos[3] = {em.world_mat[12], em.world_mat[13], em.world_mat[14]};
+      if ((em.flags & SHIFT_PARTICLE_EMITTER_LOCAL_SPACE) == 0u && in.particles &&
+          em.particle_count > 0u && em.first_particle + em.particle_count <= in.particle_count) {
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for (uint32_t p = 0u; p < em.particle_count; ++p) {
+          const auto& pt = in.particles[em.first_particle + p];
+          sx += pt.pos[0];
+          sy += pt.pos[1];
+          sz += pt.pos[2];
+        }
+        const double inv = 1.0 / double(em.particle_count);
+        em_pos[0] = sx * inv;
+        em_pos[1] = sy * inv;
+        em_pos[2] = sz * inv;
+      }
+      js += "\n      {\"id\": ";
+      AppendEscapedJsonString(js, (std::string(em.effect_name) + "_" + std::to_string(i)).c_str());
+      js += ", \"effect_name\": ";
+      AppendEscapedJsonString(js, em.effect_name);
+      js += ", \"particle_count\": ";
+      js += std::to_string(em.particle_count);
+      js += ", \"pos\": ";
+      AppendDoubleArray(js, em_pos, 3);
+      js += "}";
+    }
+  }
+  js += "],\n    \"hidden_world_oids_sample\": [";
   if (in.hidden_world_oids && in.hidden_world_oid_count > 0u) {
     const uint32_t lim = std::min<uint32_t>(in.hidden_world_oid_count, 256u);
     for (uint32_t i = 0; i < lim; ++i) {
@@ -476,7 +515,8 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
                 "    \"fuel_fraction\": %.6g,\n    \"clean_lap\": %s,\n"
                 "    \"in_pit_lane\": %s,\n    \"sector_index\": %u,\n"
                 "    \"lap_split_delta_s\": %.6g,\n    \"abs_active\": %s,\n"
-                "    \"tcs_active\": %s,\n    \"stm_active\": %s\n  }\n}\n",
+                "    \"tcs_active\": %s,\n    \"stm_active\": %s,\n"
+                "    \"minimap_ai_blips\": [",
                 in.hud.enabled ? "true" : "false",
                 ((in.frame_flags & SHIFT_FRAME_FLAG_AUTH_HUD) != 0u) ? "true" : "false",
                 in.hud.speed_mps * 3.6f, in.hud.rpm, in.hud.redline_rpm, int(in.hud.gear),
@@ -489,6 +529,19 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
                 in.hud.abs_active ? "true" : "false", in.hud.tcs_active ? "true" : "false",
                 in.hud.stm_active ? "true" : "false");
   js += b;
+  if (in.hud_blips && in.hud_blip_count > 0u) {
+    const uint32_t blim = std::min<uint32_t>(in.hud_blip_count, 32u);
+    for (uint32_t i = 0u; i < blim; ++i) {
+      if (i) js += ",";
+      const auto& bl = in.hud_blips[i];
+      char blbuf[160];
+      std::snprintf(blbuf, sizeof(blbuf),
+                    "{\"x\": %.6g, \"y\": %.6g, \"kind\": %u, \"color_rgba\": %u}",
+                    bl.world_x, bl.world_z, unsigned(bl.kind), bl.color_rgba);
+      js += blbuf;
+    }
+  }
+  js += "]\n  }\n}\n";
 
   bool ok = true;
   {

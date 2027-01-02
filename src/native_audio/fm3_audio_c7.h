@@ -43,11 +43,23 @@ inline constexpr uint32_t kAudioManagerDeferredMgrOffset = 12u;
 inline constexpr uint32_t kAudioManagerVtable = 0x8200533Cu;
 inline constexpr uint32_t kAudioManagerMusicPtrOffset = 8u;
 inline constexpr uint32_t kMusicVtable = 0x820FD10Cu;
+inline constexpr uint32_t kMusicActivePlaylistOffset = 8u;          // u32 [0..3]
+inline constexpr uint32_t kMusicPlaylistsVecOffset = 12u;           // 4 x 24B vector<SongEntry>
+inline constexpr uint32_t kMusicActiveSoundsOffset = 108u;          // 4 x ISound*
+inline constexpr uint32_t kMusicActiveSongsOffset = 124u;           // 4 x 180B SongEntry
+inline constexpr uint32_t kMusicSongStride = 180u;
+inline constexpr uint32_t kMusicSongIntroFilenameOffset = 112u;     // 28B BE MSVC std::string (sub_827F0110)
+inline constexpr uint32_t kMusicSongFilenameOffset = 144u;          // 28B BE MSVC std::string
+inline constexpr uint32_t kMusicIntroSoundOffset = 844u;            // ISound* active intro handle (sub_827F0110)
+inline constexpr uint32_t kMusicMainSoundOffset = 848u;             // ISound* active main handle
+inline constexpr uint32_t kMusicMaxLayers = 4u;
+inline constexpr uint32_t kMsvcStringSsoCap = 16u;
 inline constexpr uint32_t kMusicDuckGainOffset = 948u;              // 0x3B4 f32
 inline constexpr uint32_t kAudioEngineDuckFadeStartOffset = 1424u;  // 0x590 f32
 inline constexpr uint32_t kAudioEngineDuckFadeTargetOffset = 1428u; // 0x594 f32
 inline constexpr uint32_t kAudioEngineDuckFadeCurrOffset = 1432u;   // 0x598 f32
 inline constexpr uint32_t kAudioEngineDuckFadeDurOffset = 1436u;    // 0x59C f32
+inline constexpr uint32_t kAudioEngineSfxSliderFlagOffset = 1440u;  // 0x5A0 u8 (sub_827E7B40)
 inline constexpr uint32_t kAudioEngineIsInGameOffset = 1441u;       // 0x5A1 u8
 inline constexpr float kVoDuckGainThreshold = 0.95f;
 
@@ -57,6 +69,7 @@ inline constexpr uint32_t kDynEngineDamage = 332u;        // f32 [0..1]
 inline constexpr uint32_t kDynTurboNormRpm = 360u;        // f32
 inline constexpr uint32_t kDynManifoldAbsPsi = 364u;      // f32 (boost = val - 14.7)
 inline constexpr uint32_t kDynBovFlag = 368u;             // u32
+inline constexpr uint32_t kDynEngineTorqueNorm = 396u;    // f32 [-1..1] (sub_821EC738 / sub_821FA888)
 inline constexpr uint32_t kDynRedlineRads = 452u;         // f32
 inline constexpr uint32_t kDynIdleRads = 1680u;           // f32
 inline constexpr uint32_t kDynHasTurbo = 1856u;           // u32
@@ -141,6 +154,7 @@ class Fm3GuestCategoryIsolator {
  public:
   bool IsIsolated() const { return isolated_; }
   uint32_t IsolatedEngineAddr() const { return engine_addr_; }
+  const std::array<float, kAudioIsolateCategoryCount>& SavedCategories() const { return saved_; }
 
   template <typename ReadU32Fn, typename ReadF32Fn, typename WriteF32Fn>
   bool Sync(bool want_isolate, uint32_t singleton_global_addr, ReadU32Fn&& read_u32,
@@ -219,6 +233,7 @@ struct Fm3DrivetrainAudioState {
   float clutch_pos = 0.0f;
   float engine_damage = 0.0f;
   float drivetrain_damage = 0.0f;
+  float engine_torque = 0.0f;  // Verified ICarDynamics+396 [-1..1] (PosTorque/NegTorque)
 };
 
 template <typename ReadU32Fn, typename ReadF32Fn>
@@ -229,6 +244,7 @@ inline bool ReadFm3PlayerDrivetrainAudio(uint32_t dyn_addr, ReadU32Fn&& read_u32
 
   uint32_t has_t = 0u, has_sc = 0u, bov = 0u;
   float man_psi = kAtmPsi, t_rpm = 0.0f, clutch = 0.0f, eng_dmg = 0.0f, tr_dmg = 0.0f;
+  float eng_torque = 0.0f;
   if (!read_u32(dyn_addr + kDynHasTurbo, has_t) ||
       !read_u32(dyn_addr + kDynHasSupercharger, has_sc) ||
       !read_u32(dyn_addr + kDynBovFlag, bov) ||
@@ -238,6 +254,9 @@ inline bool ReadFm3PlayerDrivetrainAudio(uint32_t dyn_addr, ReadU32Fn&& read_u32
       !read_f32(dyn_addr + kDynEngineDamage, eng_dmg) ||
       !read_f32(dyn_addr + kDynTransDamage, tr_dmg)) {
     return false;
+  }
+  if (!read_f32(dyn_addr + kDynEngineTorqueNorm, eng_torque) || !std::isfinite(eng_torque)) {
+    eng_torque = 0.0f;
   }
 
   out.valid = true;
@@ -249,6 +268,7 @@ inline bool ReadFm3PlayerDrivetrainAudio(uint32_t dyn_addr, ReadU32Fn&& read_u32
   out.clutch_pos = std::isfinite(clutch) ? std::clamp(clutch, 0.0f, 1.0f) : 0.0f;
   out.engine_damage = std::isfinite(eng_dmg) ? std::clamp(eng_dmg, 0.0f, 1.0f) : 0.0f;
   out.drivetrain_damage = std::isfinite(tr_dmg) ? std::clamp(tr_dmg, 0.0f, 1.0f) : 0.0f;
+  out.engine_torque = std::clamp(eng_torque, -1.0f, 1.0f);
   return true;
 }
 
@@ -378,10 +398,11 @@ class Fm3GuestCollisionTracker {
     if (new_world_smash || dmg_delta >= 0.005f || new_detach) {
       ev.collision = true;
       ev.is_vehicle_hit = (!new_world_smash && (dmg_delta >= 0.01f || new_detach));
+      // Bound impact speed strictly by true car speed (retire synthetic dmg_delta * 60.0f,
+      // which clamped gentle wall-scrapes to 60.0 m/s / 134 mph).
       const float base_speed = std::max(std::fabs(player_speed_mps), 3.0f);
-      ev.rel_speed_mps = std::clamp(
-          new_world_smash ? base_speed * 0.65f : std::max(base_speed * 0.5f, dmg_delta * 60.0f),
-          2.0f, 60.0f);
+      ev.rel_speed_mps =
+          std::clamp(new_world_smash ? base_speed * 0.65f : base_speed * 0.5f, 2.0f, 60.0f);
       ev.surface_index = dom_surf;
     }
 
@@ -619,5 +640,229 @@ class Fm3AudioSanityAccumulator {
   double sum_sq_r_ = 0.0;
   float peak_linear_ = 0.0f;
 };
+
+// Builds a guest-authoritative ShiftAudioAuthMixDesc from verified FM3 CAudioEngine
+// (*(0x82C78CDC), vtbl 0x820FC804): user mixer float[8] (+992..+1020), AudioEngineConfig.xml
+// category table float[16] (+1024..+1084, using saved_categories when selectively isolated),
+// world_fade_scalar (+1432), sfx_slider_flag (+1440), and CMusic duck gain (+948).
+// Category indices strictly match shift-engine audio::Category (0..21).
+template <typename ReadU32Fn, typename ReadU8Fn, typename ReadF32Fn>
+inline bool ReadFm3AuthMixDesc(const Fm3GuestCategoryIsolator& isolator, bool is_rewinding,
+                               bool countdown_active, bool is_cockpit, ReadU32Fn&& read_u32,
+                               ReadU8Fn&& read_u8, ReadF32Fn&& read_f32,
+                               ShiftAudioAuthMixDesc& out) {
+  out = {};
+  uint32_t ae = 0u, vtbl = 0u;
+  if (!read_u32(kAudioEngineSingleton, ae) || !IsPlausibleGuestPtr(ae)) return false;
+  if (!read_u32(ae, vtbl) || vtbl != kAudioEngineVtable) return false;
+
+  float user[8]{};
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    float v = 1.0f;
+    if (!read_f32(ae + kAudioUserMixerOffset + i * 4u, v) || !std::isfinite(v)) return false;
+    user[i] = std::clamp(v, 0.0f, 2.0f);
+  }
+
+  float cat[16]{};
+  const bool use_saved = isolator.IsIsolated() && isolator.IsolatedEngineAddr() == ae;
+  const auto& saved = isolator.SavedCategories();
+  for (uint32_t i = 0u; i < 16u; ++i) {
+    if (use_saved && i < kAudioIsolateCategoryCount) {
+      cat[i] = std::clamp(saved[i], 0.0f, 2.0f);
+    } else {
+      float v = 1.0f;
+      if (!read_f32(ae + kAudioCategoryTableOffset + i * 4u, v) || !std::isfinite(v)) return false;
+      cat[i] = std::clamp(v, 0.0f, 2.0f);
+    }
+  }
+
+  float fade = 1.0f;
+  if (!read_f32(ae + kAudioEngineDuckFadeCurrOffset, fade) || !std::isfinite(fade)) fade = 1.0f;
+  fade = std::clamp(fade, 0.0f, 1.0f);
+
+  uint8_t sfx_flag = 1u;
+  (void)read_u8(ae + kAudioEngineSfxSliderFlagOffset, sfx_flag);
+
+  // Optional CMusic duck scalar (*(0x82C21AB0)->+12->+8->+948).
+  float music_duck = 1.0f;
+  uint32_t def_ptr = 0u, mgr_ptr = 0u, mgr_vtbl = 0u, mus_ptr = 0u, mus_vtbl = 0u;
+  if (read_u32(kAudioManagerDeferredSingleton, def_ptr) && IsPlausibleGuestPtr(def_ptr) &&
+      read_u32(def_ptr + kAudioManagerDeferredMgrOffset, mgr_ptr) && IsPlausibleGuestPtr(mgr_ptr) &&
+      read_u32(mgr_ptr, mgr_vtbl) && mgr_vtbl == kAudioManagerVtable &&
+      read_u32(mgr_ptr + kAudioManagerMusicPtrOffset, mus_ptr) && IsPlausibleGuestPtr(mus_ptr) &&
+      read_u32(mus_ptr, mus_vtbl) && mus_vtbl == kMusicVtable) {
+    float md = 1.0f;
+    if (read_f32(mus_ptr + kMusicDuckGainOffset, md) && std::isfinite(md)) {
+      music_duck = std::clamp(md, 0.0f, 1.0f);
+    }
+  }
+
+  // Exact PPC user-mixer getter products (sub_827E7AF8..sub_827E7B70):
+  const float g_glob = user[0];                                          // +992 global
+  const float g_ui = g_glob * user[1];                                   // +996 MenuSoundFX/UI/VO
+  const float g_mus = g_glob * user[2];                                  // +1000 music
+  const float g_eng = g_glob * user[3] * fade;                           // +1004 engine * fade
+  const float g_opp = g_glob * user[4] * fade;                           // +1008 opponents * fade
+  const float g_tyr = g_glob * user[5] * fade;                           // +1012 tyres * fade
+  const float g_sfx = g_glob * ((sfx_flag != 0u) ? user[6] : user[5]) * fade;  // +1016 / +1012
+  const float g_amb = g_glob * user[7] * fade;                           // +1020 ambience/car_fx
+
+  auto clamp01 = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+  out.valid = 1u;
+  out.category_count = SHIFT_AUDIO_CATEGORY_COUNT;
+  out.group_count = 0u;
+  out.car_dsp_mode = is_rewinding ? 1u : (countdown_active ? 2u : (is_cockpit ? 3u : 0u));
+  out.category_gains[0] = clamp01(cat[0] * g_eng);                 // kFocusCar (gamePlayerEngine)
+  out.category_gains[1] = clamp01(cat[1] * g_opp);                 // kOppCar (gameOpponentEngine)
+  out.category_gains[2] = clamp01(cat[2] * g_eng);                 // kTransmission
+  out.category_gains[3] = clamp01(cat[4] * g_eng);                 // kSuperCharger
+  out.category_gains[4] = clamp01(cat[5] * g_eng);                 // kTurbo
+  out.category_gains[5] = clamp01(cat[3] * g_eng);                 // kEngineDamage
+  out.category_gains[6] = clamp01(cat[0] * g_eng);                 // kBackfire
+  out.category_gains[7] = clamp01(cat[6] * g_amb);                 // kSuspension
+  out.category_gains[8] = clamp01(cat[7] * g_amb);                 // kCarWind
+  out.category_gains[9] = clamp01(cat[8] * g_tyr);                 // kTire
+  out.category_gains[10] = clamp01(cat[9] * g_sfx);                // kCollision
+  out.category_gains[11] = clamp01(cat[10] * g_amb);               // kAmbientStatic
+  out.category_gains[12] = clamp01(cat[10] * g_amb);               // kAmbientDynamic
+  out.category_gains[13] = clamp01(cat[11] * g_mus * music_duck);  // kGameMusic
+  out.category_gains[14] = clamp01(cat[10] * g_amb);               // kHomespaceAmbientDynamic
+  out.category_gains[15] = clamp01(cat[12] * g_mus);               // kHomespaceMusic
+  out.category_gains[16] = clamp01(cat[12] * g_mus);               // kMenuMusic
+  out.category_gains[17] = clamp01(cat[15] * g_ui);                // kGameUI
+  out.category_gains[18] = clamp01(cat[13] * g_ui);                // kVO
+  out.category_gains[19] = clamp01(cat[13] * g_ui);                // kSatNav
+  out.category_gains[20] = clamp01(cat[13] * g_ui);                // kDJModifier
+  out.category_gains[21] = clamp01(cat[13] * g_ui);                // kRallyCoDriver
+  return true;
+}
+
+// Pure gating & duration-alignment contracts for audiocapture-synchronized WAV dumping.
+inline bool ShouldWriteAudioDumpBlock(bool want_wav, bool armed, bool finalized) noexcept {
+  return want_wav && armed && !finalized;
+}
+
+inline int64_t ComputeAudioDumpDurationDeltaMs(uint64_t written_frames, uint64_t expected_frames,
+                                               uint32_t sample_rate = 48000u) noexcept {
+  if (sample_rate == 0u || expected_frames == 0u) return 0;
+  const int64_t diff = static_cast<int64_t>(written_frames) - static_cast<int64_t>(expected_frames);
+  return (diff * 1000) / static_cast<int64_t>(sample_rate);
+}
+
+inline bool IsAudioDumpAligned(uint64_t written_frames, uint64_t expected_frames,
+                               uint32_t sample_rate = 48000u, uint32_t max_abs_delta_ms = 50u) noexcept {
+  if (expected_frames == 0u || sample_rate == 0u) return true;
+  const int64_t d = ComputeAudioDumpDurationDeltaMs(written_frames, expected_frames, sample_rate);
+  const int64_t abs_d = (d < 0) ? -d : d;
+  return abs_d <= static_cast<int64_t>(max_abs_delta_ms);
+}
+
+// Decodes a 28-byte big-endian Xbox 360 MSVC std::string (vtable/alloc +0, buf/ptr +4,
+// len +20, cap +24). Rejects corrupt len/cap, oversized strings, or non-printable ASCII.
+template <typename ReadU32Fn, typename ReadU8Fn>
+inline bool DecodeFm3BeMsvcString(uint32_t addr, ReadU32Fn&& read_u32, ReadU8Fn&& read_u8,
+                                  std::string& out, uint32_t max_len = 512u) {
+  out.clear();
+  if (!IsPlausibleGuestPtr(addr)) return false;
+  uint32_t len = 0u, cap = 0u;
+  if (!read_u32(addr + 20u, len) || !read_u32(addr + 24u, cap)) return false;
+  if (len == 0u || len > cap || len > max_len || cap > 2048u) return false;
+  uint32_t data_addr = addr + 4u;
+  if (cap >= kMsvcStringSsoCap) {
+    if (!read_u32(addr + 4u, data_addr) || !IsPlausibleGuestPtr(data_addr)) return false;
+  }
+  std::string tmp;
+  tmp.reserve(len);
+  for (uint32_t i = 0u; i < len; ++i) {
+    uint8_t ch = 0u;
+    if (!read_u8(data_addr + i, ch)) return false;
+    if (ch < 0x20u || ch > 0x7Eu) return false;
+    tmp.push_back(static_cast<char>(ch));
+  }
+  out = std::move(tmp);
+  return true;
+}
+
+// Extracts the lowercase basename stem from a guest music path (e.g.
+// "Game:\\Media\\Audio\\Music\\Logistics_Cosmonaut.xma" -> "logistics_cosmonaut"), matching
+// Shift Engine MultiTitleMusicDirector::select_track_at().
+inline std::string ExtractFm3TrackStemLower(std::string_view raw_path) {
+  const size_t slash = raw_path.find_last_of("\\/");
+  if (slash != std::string_view::npos) raw_path = raw_path.substr(slash + 1u);
+  const size_t dot = raw_path.find_last_of('.');
+  if (dot != std::string_view::npos) raw_path = raw_path.substr(0u, dot);
+  std::string out;
+  out.reserve(raw_path.size());
+  for (char c : raw_path) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  return out;
+}
+
+// Verified FM3 UC v0.0.0.8 currently-playing music track snapshot from CMusic (0x820FD10C).
+struct Fm3GuestMusicTrack {
+  uint32_t layer = 0u;
+  bool is_intro = false;  // true when CMusic+844 (intro ISound*) is active (sub_827F0110)
+  std::string raw_path;
+  std::string track_key;  // lowercase stem matching MultiTitleMusicDirector::select_track_at
+};
+
+template <typename ReadU32Fn, typename ReadU8Fn>
+inline bool ReadFm3GuestMusicTrack(ReadU32Fn&& read_u32, ReadU8Fn&& read_u8,
+                                   Fm3GuestMusicTrack& out) {
+  out = {};
+  uint32_t def_ptr = 0u, mgr_ptr = 0u, mgr_vtbl = 0u, mus_ptr = 0u, mus_vtbl = 0u;
+  if (!read_u32(kAudioManagerDeferredSingleton, def_ptr) || !IsPlausibleGuestPtr(def_ptr)) {
+    return false;
+  }
+  if (!read_u32(def_ptr + kAudioManagerDeferredMgrOffset, mgr_ptr) ||
+      !IsPlausibleGuestPtr(mgr_ptr)) {
+    return false;
+  }
+  if (!read_u32(mgr_ptr, mgr_vtbl) || mgr_vtbl != kAudioManagerVtable) return false;
+  if (!read_u32(mgr_ptr + kAudioManagerMusicPtrOffset, mus_ptr) || !IsPlausibleGuestPtr(mus_ptr)) {
+    return false;
+  }
+  if (!read_u32(mus_ptr, mus_vtbl) || mus_vtbl != kMusicVtable) return false;
+
+  uint32_t layer = 0u;
+  if (!read_u32(mus_ptr + kMusicActivePlaylistOffset, layer) || layer >= kMusicMaxLayers) {
+    return false;
+  }
+  const uint32_t song_addr = mus_ptr + kMusicActiveSongsOffset + layer * kMusicSongStride;
+  uint32_t intro_sound = 0u;
+  (void)read_u32(mus_ptr + kMusicIntroSoundOffset, intro_sound);
+  std::string raw;
+  bool is_intro = false;
+  if (IsPlausibleGuestPtr(intro_sound) &&
+      DecodeFm3BeMsvcString(song_addr + kMusicSongIntroFilenameOffset, read_u32, read_u8, raw)) {
+    is_intro = true;
+  } else if (!DecodeFm3BeMsvcString(song_addr + kMusicSongFilenameOffset, read_u32, read_u8, raw)) {
+    return false;
+  }
+  std::string key = ExtractFm3TrackStemLower(raw);
+  if (key.empty()) return false;
+  out.layer = layer;
+  out.is_intro = is_intro;
+  out.raw_path = std::move(raw);
+  out.track_key = std::move(key);
+  return true;
+}
+
+struct Fm3MusicTrackSyncDecision {
+  bool should_sync = false;
+  bool user_change = false;
+};
+
+inline Fm3MusicTrackSyncDecision ResolveFm3MusicTrackSyncDecision(
+    std::string_view prev_track_key, const Fm3GuestMusicTrack& current) {
+  if (current.track_key.empty() || current.track_key == prev_track_key) return {};
+  // Automatic guest transition from "<stem>_intro" -> "<stem>" (sub_827F0110) is NOT a user skip.
+  const bool is_intro_to_main =
+      !current.is_intro && prev_track_key.size() == current.track_key.size() + 6u &&
+      prev_track_key.ends_with("_intro") &&
+      prev_track_key.compare(0u, current.track_key.size(), current.track_key) == 0;
+  return {true, !prev_track_key.empty() && !is_intro_to_main};
+}
 
 }  // namespace cobalt::native_audio::fm3_audio_c7

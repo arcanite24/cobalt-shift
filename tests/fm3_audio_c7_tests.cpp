@@ -229,7 +229,11 @@ bool TestTelemetryOtherCarsCollisionsAndNC4_NC5() {
   auto ev_smash = trk.Step(1u, 1u, 0.0f, 0u, 28.0f, wheels);
   CHECK(ev_smash.collision && !ev_smash.is_vehicle_hit && ev_smash.rel_speed_mps > 2.0f);
   auto ev_car_hit = trk.Step(1u, 1u, 0.08f, 0u, 20.0f, wheels);
-  CHECK(ev_car_hit.collision && ev_car_hit.is_vehicle_hit);
+  CHECK(ev_car_hit.collision && ev_car_hit.is_vehicle_hit && Near(ev_car_hit.rel_speed_mps, 10.0f));
+  // Negative control (#948): large dmg_delta at low speed (8 m/s) MUST NOT clamp to 60.0 m/s!
+  auto ev_scrape = trk.Step(1u, 1u, 1.0f, 0u, 8.0f, wheels);
+  CHECK(ev_scrape.collision && ev_scrape.is_vehicle_hit &&
+        Near(ev_scrape.rel_speed_mps, 4.0f) && ev_scrape.rel_speed_mps <= 8.0f);
 
   // Airborne -> grounded landing event.
   ShiftAudioWheelState air_w[4]{};
@@ -369,6 +373,249 @@ bool TestNC3_DetectPhysicsImpulsesRetired() {
   return true;
 }
 
+// P1-C: Guest-authoritative FM3 CAudioEngine sync_auth_mix + real dyn+396 engine_torque.
+bool TestAuthMixSyncAndEngineTorque() {
+  FakeGuestMem mem;
+  constexpr uint32_t kAe = 0x26000000u;
+  constexpr uint32_t kDefMgr = 0x26100000u;
+  constexpr uint32_t kMgr = 0x26200000u;
+  constexpr uint32_t kMusic = 0x26300000u;
+  constexpr uint32_t kDyn = 0x26400000u;
+
+  mem.WriteBeU32(kAudioEngineSingleton, kAe);
+  mem.WriteBeU32(kAe, kAudioEngineVtable);
+  // User mixer sliders: global=1.0, ui=1.0, music=0.8, eng=0.9, opp=0.7, tire=0.6, sfx=0.5, amb=0.85
+  const float user_sliders[8] = {1.0f, 1.0f, 0.8f, 0.9f, 0.7f, 0.6f, 0.5f, 0.85f};
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    mem.WriteBeF32(kAe + kAudioUserMixerOffset + i * 4u, user_sliders[i]);
+  }
+  // Retail AudioEngineConfig.xml category floats (+1024..+1084):
+  const float retail_cats[16] = {
+      0.63f, 0.60f, 0.85f, 0.60f, 0.60f, 0.60f, 0.60f, 0.75f,
+      1.00f, 1.00f, 0.85f, 0.50f, 0.30f, 1.00f, 0.90f, 0.93f};
+  for (uint32_t i = 0u; i < 16u; ++i) {
+    mem.WriteBeF32(kAe + kAudioCategoryTableOffset + i * 4u, retail_cats[i]);
+  }
+  mem.WriteBeF32(kAe + kAudioEngineDuckFadeCurrOffset, 0.50f);
+  mem.WriteU8(kAe + kAudioEngineSfxSliderFlagOffset, 1u);
+
+  mem.WriteBeU32(kAudioManagerDeferredSingleton, kDefMgr);
+  mem.WriteBeU32(kDefMgr + kAudioManagerDeferredMgrOffset, kMgr);
+  mem.WriteBeU32(kMgr, kAudioManagerVtable);
+  mem.WriteBeU32(kMgr + kAudioManagerMusicPtrOffset, kMusic);
+  mem.WriteBeU32(kMusic, kMusicVtable);
+  mem.WriteBeF32(kMusic + kMusicDuckGainOffset, 0.50f);
+
+  auto rd32 = [&](uint32_t a, uint32_t& o) { return mem.ReadU32(a, o); };
+  auto rd8 = [&](uint32_t a, uint8_t& o) { return mem.ReadU8(a, o); };
+  auto rdf = [&](uint32_t a, float& o) { return mem.ReadF32(a, o); };
+  auto wrf = [&](uint32_t a, float v) {
+    mem.WriteBeF32(a, v);
+    return true;
+  };
+
+  // Isolate driving categories (+1024..+1068 -> 0.0f) and verify ReadFm3AuthMixDesc
+  // still recovers exact saved retail values * user sliders * world_fade_scalar!
+  Fm3GuestCategoryIsolator iso;
+  CHECK(iso.Sync(true, kAudioEngineSingleton, rd32, rdf, wrf));
+  ShiftAudioAuthMixDesc mix{};
+  CHECK(ReadFm3AuthMixDesc(iso, /*rewinding=*/false, /*countdown=*/false, /*cockpit=*/true,
+                           rd32, rd8, rdf, mix));
+  CHECK(mix.valid == 1u && mix.category_count == SHIFT_AUDIO_CATEGORY_COUNT);
+  CHECK(mix.car_dsp_mode == 3u);  // Cockpit DSP ONLY when cockpit=true!
+  CHECK(Near(mix.category_gains[0], 0.63f * 0.9f * 0.5f));         // kFocusCar
+  CHECK(Near(mix.category_gains[1], 0.60f * 0.7f * 0.5f));         // kOppCar
+  CHECK(Near(mix.category_gains[9], 1.00f * 0.6f * 0.5f));         // kTire
+  CHECK(Near(mix.category_gains[10], 1.00f * 0.5f * 0.5f));        // kCollision (sfx_flag=1 -> +1016)
+  CHECK(Near(mix.category_gains[13], 0.50f * 0.8f * 0.5f));        // kGameMusic * CMusic+948
+  CHECK(Near(mix.category_gains[17], 0.93f * 1.0f));               // kGameUI (never world-faded)
+
+  // Verify sub_827E7B40 sfx_slider_flag == 0 fallback to tire slider (+1012) & DSP priority!
+  mem.WriteU8(kAe + kAudioEngineSfxSliderFlagOffset, 0u);
+  ShiftAudioAuthMixDesc mix2{};
+  CHECK(ReadFm3AuthMixDesc(iso, /*rewinding=*/true, /*countdown=*/true, /*cockpit=*/true,
+                           rd32, rd8, rdf, mix2));
+  CHECK(mix2.car_dsp_mode == 1u);  // Rewind takes highest priority
+  CHECK(Near(mix2.category_gains[10], 1.00f * 0.6f * 0.5f));  // fell back to user[5]=0.6
+
+  // Negative control: corrupted CAudioEngine vtable MUST fail cleanly!
+  mem.WriteBeU32(kAe, 0xDEADBEEFu);
+  ShiftAudioAuthMixDesc bad_mix{};
+  CHECK(!ReadFm3AuthMixDesc(iso, false, false, false, rd32, rd8, rdf, bad_mix));
+
+  // Real guest engine_torque at ICarDynamics + 396 (sub_821EC738 / sub_821FA888):
+  mem.WriteBeU32(kDyn + kDynHasTurbo, 0u);
+  mem.WriteBeU32(kDyn + kDynHasSupercharger, 0u);
+  mem.WriteBeU32(kDyn + kDynBovFlag, 0u);
+  mem.WriteBeF32(kDyn + kDynManifoldAbsPsi, 14.7f);
+  mem.WriteBeF32(kDyn + kDynTurboNormRpm, 0.0f);
+  mem.WriteBeF32(kDyn + kDynControlsClutch, 0.0f);
+  mem.WriteBeF32(kDyn + kDynEngineDamage, 0.0f);
+  mem.WriteBeF32(kDyn + kDynTransDamage, 0.0f);
+  mem.WriteBeF32(kDyn + kDynEngineTorqueNorm, -0.42f);
+  Fm3DrivetrainAudioState dt{};
+  CHECK(ReadFm3PlayerDrivetrainAudio(kDyn, rd32, rdf, dt));
+  CHECK(dt.valid && Near(dt.engine_torque, -0.42f));
+
+  // Verify Audio ABI v9 ShiftAudioVehicleFrame exposes engine_torque + has_engine_torque
+  // and that forzatech_audio_bridge.cpp wires both fields.
+  static_assert(SHIFT_FORZATECH_AUDIO_ABI_VERSION >= 9u, "FM3 audio tests require Audio ABI v9+");
+  ShiftAudioVehicleFrame vf{};
+  vf.engine_torque = dt.engine_torque;
+  vf.has_engine_torque = 1u;
+  CHECK(vf.has_engine_torque == 1u && Near(vf.engine_torque, -0.42f));
+  {
+    std::ifstream bfs(COBALT_AUDIO_BRIDGE_CPP_PATH);
+    CHECK(bfs.good());
+    std::string src((std::istreambuf_iterator<char>(bfs)), std::istreambuf_iterator<char>());
+    CHECK(src.find("vf.engine_torque = in.engine_torque;") != std::string::npos);
+    CHECK(src.find("vf.has_engine_torque = in.has_engine_torque") != std::string::npos);
+  }
+  return true;
+}
+
+bool TestAudioCaptureArmingGateAndFmodModeTelemetry() {
+  // Positive control: only armed + want_wav + !finalized writes PCM.
+  CHECK(ShouldWriteAudioDumpBlock(/*want_wav=*/true, /*armed=*/true, /*finalized=*/false));
+  // Negative controls: boot frames (armed=false), disabled WAV, or finalized dump MUST NOT write.
+  CHECK(!ShouldWriteAudioDumpBlock(/*want_wav=*/true, /*armed=*/false, /*finalized=*/false));
+  CHECK(!ShouldWriteAudioDumpBlock(/*want_wav=*/false, /*armed=*/true, /*finalized=*/false));
+  CHECK(!ShouldWriteAudioDumpBlock(/*want_wav=*/true, /*armed=*/true, /*finalized=*/true));
+
+  // Verify forzatech_audio_bridge.cpp emits honest audio_dump_armed + fmod_mode telemetry.
+  std::ifstream bfs(COBALT_AUDIO_BRIDGE_CPP_PATH);
+  CHECK(bfs.good());
+  std::string src((std::istreambuf_iterator<char>(bfs)), std::istreambuf_iterator<char>());
+  CHECK(src.find("audio_dump_armed") != std::string::npos);
+  CHECK(src.find("IsFmodOutputLastNative()") != std::string::npos);
+  CHECK(src.find("fmod_mode") != std::string::npos);
+  return true;
+}
+
+bool TestGuestMusicTrackSyncV9() {
+  constexpr uint32_t kDef = 0x20000000u;
+  constexpr uint32_t kMgr = 0x20001000u;
+  constexpr uint32_t kMus = 0x20002000u;
+  constexpr uint32_t kHeapStr = 0x20004000u;
+
+  FakeGuestMem mem;
+  auto rd32 = [&](uint32_t a, uint32_t& v) { return mem.ReadU32(a, v); };
+  auto rd8 = [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); };
+  auto write_be_str = [&](uint32_t addr, const std::string& s, uint32_t heap_ptr) {
+    const uint32_t len = static_cast<uint32_t>(s.size());
+    if (len >= kMsvcStringSsoCap) {
+      mem.WriteBeU32(addr + 4u, heap_ptr);
+      for (uint32_t i = 0u; i < len; ++i) mem.bytes[heap_ptr + i] = static_cast<uint8_t>(s[i]);
+      mem.WriteBeU32(addr + 20u, len);
+      mem.WriteBeU32(addr + 24u, len + 16u);
+    } else {
+      for (uint32_t i = 0u; i < len; ++i) mem.bytes[addr + 4u + i] = static_cast<uint8_t>(s[i]);
+      mem.WriteBeU32(addr + 20u, len);
+      mem.WriteBeU32(addr + 24u, 15u);
+    }
+  };
+
+  mem.WriteBeU32(kAudioManagerDeferredSingleton, kDef);
+  mem.WriteBeU32(kDef + kAudioManagerDeferredMgrOffset, kMgr);
+  mem.WriteBeU32(kMgr, kAudioManagerVtable);
+  mem.WriteBeU32(kMgr + kAudioManagerMusicPtrOffset, kMus);
+  mem.WriteBeU32(kMus, kMusicVtable);
+
+  // Positive control 1: heap std::string on layer 1 (InRaceLayer1), main handle active (+844 == 0).
+  const uint32_t song1_fn = kMus + kMusicActiveSongsOffset + 1u * kMusicSongStride + kMusicSongFilenameOffset;
+  const uint32_t song1_intro = kMus + kMusicActiveSongsOffset + 1u * kMusicSongStride + kMusicSongIntroFilenameOffset;
+  mem.WriteBeU32(kMus + kMusicActivePlaylistOffset, 1u);
+  mem.WriteBeU32(kMus + kMusicIntroSoundOffset, 0u);
+  write_be_str(song1_fn, "Game:\\Media\\Audio\\Music\\Logistics_Cosmonaut.xma", kHeapStr);
+  write_be_str(song1_intro, "Logistics_Cosmonaut_Intro.xma", kHeapStr + 128u);
+
+  Fm3GuestMusicTrack tr{};
+  CHECK(ReadFm3GuestMusicTrack(rd32, rd8, tr));
+  CHECK(tr.layer == 1u && !tr.is_intro);
+  CHECK(tr.track_key == "logistics_cosmonaut");
+
+  // Positive control 1b: intro ISound* active (+844 != 0) selects SongEntry+112 _Intro stem (sub_827F0110).
+  mem.WriteBeU32(kMus + kMusicIntroSoundOffset, 0x20009000u);
+  CHECK(ReadFm3GuestMusicTrack(rd32, rd8, tr));
+  CHECK(tr.layer == 1u && tr.is_intro);
+  CHECK(tr.track_key == "logistics_cosmonaut_intro");
+  mem.WriteBeU32(kMus + kMusicIntroSoundOffset, 0u);
+  CHECK(ReadFm3GuestMusicTrack(rd32, rd8, tr));
+  CHECK(tr.layer == 1u && !tr.is_intro);
+  CHECK(tr.track_key == "logistics_cosmonaut");
+
+  const auto d0 = ResolveFm3MusicTrackSyncDecision("", tr);
+  CHECK(d0.should_sync && !d0.user_change);
+  const auto d_same = ResolveFm3MusicTrackSyncDecision("logistics_cosmonaut", tr);
+  CHECK(!d_same.should_sync);
+
+  // Positive control 2: SSO std::string (< 16 chars) on layer 2 + track-change decision.
+  const uint32_t song2_fn = kMus + kMusicActiveSongsOffset + 2u * kMusicSongStride + kMusicSongFilenameOffset;
+  mem.WriteBeU32(kMus + kMusicActivePlaylistOffset, 2u);
+  write_be_str(song2_fn, "Track_01.xma", 0u);
+  CHECK(ReadFm3GuestMusicTrack(rd32, rd8, tr));
+  CHECK(tr.layer == 2u && tr.track_key == "track_01");
+  const auto d_chg = ResolveFm3MusicTrackSyncDecision("logistics_cosmonaut", tr);
+  CHECK(d_chg.should_sync && d_chg.user_change);
+
+  // Negative controls: bad layer, bad CMusic vtable, corrupt len > cap, non-printable ASCII.
+  mem.WriteBeU32(kMus + kMusicActivePlaylistOffset, 4u);
+  CHECK(!ReadFm3GuestMusicTrack(rd32, rd8, tr) && tr.track_key.empty());
+  mem.WriteBeU32(kMus + kMusicActivePlaylistOffset, 2u);
+  mem.WriteBeU32(kMus, 0xDEADBEEFu);
+  CHECK(!ReadFm3GuestMusicTrack(rd32, rd8, tr) && tr.track_key.empty());
+  mem.WriteBeU32(kMus, kMusicVtable);
+  mem.WriteBeU32(song2_fn + 20u, 20u);
+  mem.WriteBeU32(song2_fn + 24u, 15u);
+  CHECK(!ReadFm3GuestMusicTrack(rd32, rd8, tr) && tr.track_key.empty());
+  write_be_str(song2_fn, "Bad\x01Name.xma", 0u);
+  CHECK(!ReadFm3GuestMusicTrack(rd32, rd8, tr) && tr.track_key.empty());
+
+  // Wiring guard verifying forzatech_audio_bridge.cpp resolves and calls radio_select_track.
+  std::ifstream bfs(COBALT_AUDIO_BRIDGE_CPP_PATH);
+  CHECK(bfs.good());
+  std::string src((std::istreambuf_iterator<char>(bfs)), std::istreambuf_iterator<char>());
+  CHECK(src.find("shift_audio_radio_select_track") != std::string::npos);
+  CHECK(src.find("ReadFm3GuestMusicTrack") != std::string::npos);
+  CHECK(src.find("api_.radio_select_track(") != std::string::npos);
+  return true;
+}
+
+bool TestAudioDumpAlignmentAndIntroTransition() {
+  // Positive controls: exact & <= 50 ms aligned WAV dumps pass.
+  CHECK(ComputeAudioDumpDurationDeltaMs(488000u, 488000u, 48000u) == 0);
+  CHECK(IsAudioDumpAligned(488000u, 488000u, 48000u, 50u));
+  CHECK(IsAudioDumpAligned(487200u, 488000u, 48000u, 50u));  // -16 ms
+  // Negative controls: exact Pass B s07 (-274 ms) & s06 (-293 ms) stalls MUST fail loudly!
+  CHECK(ComputeAudioDumpDurationDeltaMs(474864u, 488000u, 48000u) <= -270);
+  CHECK(!IsAudioDumpAligned(474864u, 488000u, 48000u, 50u));
+  CHECK(ComputeAudioDumpDurationDeltaMs(362256u, 376320u, 48000u) <= -290);
+  CHECK(!IsAudioDumpAligned(362256u, 376320u, 48000u, 50u));
+
+  // Automatic guest "<stem>_intro" -> "<stem>" MUST report user_change=false (sub_827F0110).
+  Fm3GuestMusicTrack main_tr{};
+  main_tr.layer = 1u;
+  main_tr.is_intro = false;
+  main_tr.track_key = "pendulum_showdown";
+  const auto d_auto = ResolveFm3MusicTrackSyncDecision("pendulum_showdown_intro", main_tr);
+  CHECK(d_auto.should_sync && !d_auto.user_change);
+
+  // Different-song "_intro" -> "<other>" or main -> main MUST report user_change=true.
+  const auto d_diff_intro = ResolveFm3MusicTrackSyncDecision("other_song_intro", main_tr);
+  CHECK(d_diff_intro.should_sync && d_diff_intro.user_change);
+  const auto d_skip = ResolveFm3MusicTrackSyncDecision("thefratellis_myfriendjohn", main_tr);
+  CHECK(d_skip.should_sync && d_skip.user_change);
+
+  // Guard verifying fmod_output.cpp logs duration_delta_ms & stall_gaps_gt50ms telemetry.
+  std::ifstream ofs(COBALT_FMOD_OUTPUT_CPP_PATH);
+  CHECK(ofs.good());
+  std::string fsrc((std::istreambuf_iterator<char>(ofs)), std::istreambuf_iterator<char>());
+  CHECK(fsrc.find("duration_delta_ms") != std::string::npos);
+  CHECK(fsrc.find("stall_gaps_gt50ms") != std::string::npos);
+  CHECK(fsrc.find("max_block_gap_ms") != std::string::npos);
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -377,6 +624,10 @@ int main() {
   if (!TestTelemetryOtherCarsCollisionsAndNC4_NC5()) return 3;
   if (!TestVoDuckingAndAudioSanityNC6_NC10()) return 4;
   if (!TestNC3_DetectPhysicsImpulsesRetired()) return 5;
-  std::printf("fm3_audio_c7_tests: PASS (5/5 incl. NC-C7-1..10)\n");
+  if (!TestAuthMixSyncAndEngineTorque()) return 6;
+  if (!TestAudioCaptureArmingGateAndFmodModeTelemetry()) return 7;
+  if (!TestGuestMusicTrackSyncV9()) return 8;
+  if (!TestAudioDumpAlignmentAndIntroTransition()) return 9;
+  std::printf("fm3_audio_c7_tests: PASS (9/9 incl. NC-C7-1..10 + auth_mix + engine_torque + audiocapture_gate + music_track_v9 + wav_align_intro)\n");
   return 0;
 }

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Offline/post-run WAV audio sanity analyzer for Cobalt Shift (FM3 Native Audio).
+"""Diagnostic-only single-WAV audio sanity analyzer for Cobalt Shift (FM3 Native Audio).
 
-Reads a 48 kHz 16-bit PCM WAV dumped via `--cobalt_audio_dump_wav=<path>` and
-reports objective RMS dBFS, peak dBFS, clipping ratio, non-silent activity,
-and gated stereo LUFS estimate with pass/fail sanity checks.
+DEPRECATED FOR CERTIFICATION (Wave P1-A): Single-WAV sanity (-48..-4 LUFS) is NOT standalone
+audio parity certification and cannot catch wrong/muted stems, stuck soundtrack loops, or
+missing reverb. Use paired Xenos FMOD vs Native capture (`tools/run-fm3-audio-parity.py` ->
+`shift-engine/tools/parity/diff-audio.py --mode live_v2`) for all FM3 audio certification!
 """
 
 from __future__ import annotations

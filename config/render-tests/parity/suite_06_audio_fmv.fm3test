@@ -28,6 +28,7 @@ input 2840 1000 0 0 0 0 0 0
 input 2852 0000 0 0 0 0 0 0
 
 wait 2920 4820 freeroam
+audiocapture 2930
 capture 3060 02_race_launch_audio
 input 3070 0000 0 255 0 0 0 0
 capture 3240 03_race_driving_audio

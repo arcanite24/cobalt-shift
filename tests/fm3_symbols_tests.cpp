@@ -119,6 +119,7 @@ void TestRealFm3SymbolsFile() {
 
   // Spot-check critical verified FM3 UC v0.0.0.8 addresses from RE dossiers #23, #25, #26.
   CHECK(parsed.symbols.at("pose_ring.singleton") == 0x82C78D50u);
+  CHECK(parsed.symbols.at("d3d.get_tex_dims") == 0x824AC6D0u);
   CHECK(parsed.symbols.at("pose_ring.commit_sim_step") == 0x828035F8u);
   CHECK(parsed.symbols.at("lighting.main_const_uploader") == 0x827BA1A8u);
   CHECK(parsed.symbols.at("lighting.shadow_gen_singleton") == 0x82C40EECu);
@@ -130,8 +131,58 @@ void TestRealFm3SymbolsFile() {
   CHECK(parsed.symbols.at("mirror.init_rt") == 0x827FC5E0u);
   CHECK(parsed.symbols.at("audio.engine_singleton") == 0x82C78CDCu);
   CHECK(parsed.symbols.at("audio.fmod_xaudio_submit") == 0x821E5FA8u);
+  // Wave P2-5 FM3 UC Anark UI4 CFixedFunctionRendererX360 / COverlayRenderer / DigitalGauges RTT (#363 §3).
+  CHECK(parsed.symbols.at("ui4.ff_vtable") == 0x82002A04u);
+  CHECK(parsed.symbols.at("ui4.ff_set_material") == 0x827AF950u);
+  CHECK(parsed.symbols.at("ui4.ff_draw_indexed_prim") == 0x827AF638u);
+  CHECK(parsed.symbols.at("ui4.ff_draw_mesh") == 0x827AF6C0u);
+  CHECK(parsed.symbols.at("ui4.cmesh_draw") == 0x8270A980u);
+  CHECK(parsed.symbols.at("ui4.ff_draw_text") == 0x827AE880u);
+  CHECK(parsed.symbols.at("ui4.font_r1_draw_text") == 0x827A7D38u);
+  CHECK(parsed.symbols.at("ui4.font_r1_apply_style") == 0x827A7980u);
+  CHECK(parsed.symbols.at("ui4.ctex_res_load") == 0x827859B8u);
+  CHECK(parsed.symbols.at("ui4.race_render_pass_dispatch") == 0x821F5DE8u);
+  CHECK(parsed.symbols.at("ui4.overlay_vtable") == 0x820F58C4u);
+  CHECK(parsed.symbols.at("ui4.overlay_decl_init") == 0x827AC958u);
+  CHECK(parsed.symbols.at("ui4.overlay_update_transform") == 0x827AB038u);
+  CHECK(parsed.symbols.at("ui4.overlay_render_quad") == 0x827AC898u);
+  CHECK(parsed.symbols.at("ui4.overlay_render_quad_filled") == 0x827ABAD0u);
+  CHECK(parsed.symbols.at("ui4.overlay_render_circle") == 0x827AC480u);
+  CHECK(parsed.symbols.at("ui4.overlay_render_rounded_line") == 0x827AB7F8u);
+  CHECK(parsed.symbols.at("ui4.overlay_render_linestrip") == 0x827ACFF0u);
+  CHECK(parsed.symbols.at("ui4.overlay_record_begin") == 0x827ACBD8u);
+  CHECK(parsed.symbols.at("ui4.overlay_record_end") == 0x827AC5D0u);
+  CHECK(parsed.symbols.at("ui4.overlay_play_cmdbuf") == 0x827ACD20u);
+  CHECK(parsed.symbols.at("d3d.begin_vertices") == 0x82A0EB40u);
+  CHECK(parsed.symbols.at("d3d.end_vertices") == 0x82A0EB30u);
+  CHECK(parsed.symbols.at("ui4.ctexture_vtable") == 0x820F448Cu);
+  CHECK(parsed.symbols.at("ui.ui4_render") == 0x82701FA0u);
+  CHECK(parsed.symbols.at("car.presentation_set_wheel_transform") == 0x821FC6C0u);
+  CHECK(parsed.symbols.at("car.presentation_set_steer_wheel_angle") == 0x825910E8u);
+  CHECK(parsed.symbols.at("car.presentation_set_steer_wheel_impl") == 0x8258F250u);
+  CHECK(parsed.symbols.at("car.showroom_build_steer_matrix") == 0x8230E660u);
+  CHECK(parsed.symbols.at("car.showroom_set_steering") == 0x8230F168u);
 
   // Spot-check critical verified offsets.
+  CHECK(parsed.offsets.at("ui4.ff_world_matrix") == 1008);
+  CHECK(parsed.offsets.at("ui4.ff_view_matrix") == 1072);
+  CHECK(parsed.offsets.at("ui4.ff_proj_matrix") == 1136);
+  CHECK(parsed.offsets.at("ui4.overlay_vtx_stride") == 16);
+  CHECK(parsed.offsets.at("ui4.overlay_viewport") == 108);
+  CHECK(parsed.offsets.at("ui4.overlay_transform") == 192);
+  CHECK(parsed.offsets.at("ui4.overlay_is_recording") == 292);
+  CHECK(parsed.offsets.at("d3d9_dev.ring_ptr") == 48);
+  CHECK(parsed.offsets.at("d3d9_dev.pending_ring_ptr") == 13444);
+  CHECK(parsed.offsets.at("ui4.gauge_resolve_target") == 124);
+  CHECK(parsed.offsets.at("ui4.gauge_rtt_active") == 152);
+  CHECK(parsed.offsets.at("ui4.cmesh_d3d_vb") == 48);
+  CHECK(parsed.offsets.at("ui4.cmesh_subsets_ptr") == 80);
+  CHECK(parsed.offsets.at("ui4.cmesh_subset_stride") == 36);
+  CHECK(parsed.offsets.at("ui4.ctex_res_source_kind") == 104);
+  CHECK(parsed.offsets.at("ui4.ctex_res_vfs_path") == 108);
+  CHECK(parsed.offsets.at("ui4.text_wstring") == 28);
+  CHECK(parsed.offsets.at("ui4.text_size_px") == 108);
+  CHECK(parsed.offsets.at("d3d9_tex.fetch_w2") == 36);
   CHECK(parsed.offsets.at("car.dynamics") == 11152);
   CHECK(parsed.offsets.at("car.media_name") == 11892);
   CHECK(parsed.offsets.at("car.digital_gauge_tex") == 13964);

@@ -47,7 +47,9 @@ struct GuestParityBundleInput {
   uint32_t skid_quad_count = 0u;
   uint64_t skid_layout_hash = 0u;
   uint32_t particle_emitter_count = 0u;
+  const ShiftParticleEmitterState* particle_emitters = nullptr;
   uint32_t particle_count = 0u;
+  const ShiftParticleState* particles = nullptr;
   uint64_t particle_layout_hash = 0u;
   uint32_t driving_line_vertex_count = 0u;
   uint32_t smashable_body_count = 0u;
@@ -67,6 +69,8 @@ struct GuestParityBundleInput {
   bool auth_has_extended = false;
   ShiftDrivingHudState hud{};
   ShiftCircuitHudExt circuit_hud_ext{};
+  uint32_t hud_blip_count = 0u;
+  const ShiftMinimapBlip* hud_blips = nullptr;
   std::string world_spec;
 };
 
@@ -84,6 +88,7 @@ void AppendTemporalTraceRow(const GuestParityBundleInput& in,
 bool IsParityStrictRetailEnabled();
 bool IsParityBundleConfigured();
 bool IsParityTraceEnabled();
+bool HasPendingParityBundle();
 void RequestNamedParityBundle(std::string name);
 bool ShouldForceLockstepForParity(uint64_t seq);
 void OnVdSwapParity(uint64_t seq, bool valid_3d, bool already_lockstep);

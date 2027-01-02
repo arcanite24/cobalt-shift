@@ -8,6 +8,8 @@ param(
     [string[]]$GameArguments = @(),
     # Wait for the game to exit and return its exit code.
     [switch]$Wait,
+    # Record a self-serve playtest session and auto-run analyze-playtest-session.py on exit.
+    [switch]$RecordSession,
     # Another executable in the build folder, for A/B runs (e.g. cobalt_shift_msvol.exe).
     [string]$Executable = 'cobalt_shift.exe'
 )
@@ -28,6 +30,17 @@ $UserRoot = (New-Item -ItemType Directory -Force -Path $UserRoot).FullName
 if (Get-Process -Name 'cobalt_shift*' -ErrorAction SilentlyContinue) {
     throw 'cobalt_shift is already running.'
 }
+$sessionDir = ''
+if ($RecordSession) {
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $sessionDir = Join-Path $UserRoot "sessions/fm3_$stamp"
+    New-Item -ItemType Directory -Force -Path $sessionDir | Out-Null
+    $GameArguments = $GameArguments + @(
+        '--cobalt_session_record=true',
+        "--cobalt_session_dir=$sessionDir"
+    )
+    $Wait = $true
+}
 $arguments = @("--game_data_root=$disc", "--user_data_root=$UserRoot", '--gpu_backend=vulkan',
     "--pad_script_file=$(Join-Path $UserRoot 'pad.txt')") +
     $GameArguments
@@ -36,5 +49,19 @@ $arguments = @($arguments | ForEach-Object {
 })
 Write-Host "$exe $($arguments -join ' ')"
 $process = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory (Split-Path $exe) -PassThru
-if ($Wait) { $process.WaitForExit(); exit $process.ExitCode }
+if ($Wait) {
+    $process.WaitForExit()
+    if ($RecordSession -and $sessionDir) {
+        $analyzer = 'C:\Users\neri\code\shift-engine\tools\analyze-playtest-session.py'
+        if (Test-Path -LiteralPath $analyzer) {
+            Write-Host "Analyzing playtest session: $sessionDir"
+            & python $analyzer $sessionDir
+        }
+        $report = Join-Path $sessionDir 'SESSION_REPORT.md'
+        if (Test-Path -LiteralPath $report) {
+            Write-Host ("SESSION_REPORT: file:///" + ($report -replace '\\', '/'))
+        }
+    }
+    exit $process.ExitCode
+}
 $process
